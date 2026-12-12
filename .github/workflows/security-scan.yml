@@ -204,13 +204,12 @@ jobs:
 
       - name: Install SARIF SDK
         if: ${{ always() && env.SNYK_TOKEN != '' && hashFiles('snyk.sarif') != '' }}
-        run: dotnet tool install --global Sarif.Multitool
+        run: dotnet tool install --global Sarif.Multitool --version 5.10.0
 
       - name: Merge SARIF runs using official SARIF SDK
         if: ${{ always() && env.SNYK_TOKEN != '' && hashFiles('snyk.sarif') != '' }}
         run: |
           sarif merge snyk.sarif \
-            --merge-runs \
             --output-file snyk-container.sarif \
             --log "Optimize;Minify"
           
