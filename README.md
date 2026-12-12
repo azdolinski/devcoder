@@ -80,7 +80,7 @@ Variables are documented with their defaults as read from the init/service scrip
 | `SSHD_PORT` | *(empty)* | SSH server port (1-65535). Empty = disabled. | `init-devcoder-sshd/run:7` |
 | `DEBUG_DEVCODER` | `false` | Verbose logging for devcoder init scripts. | `echo_module.sh:11` |
 | `DEVCODER_LOG_DIR` | *(empty)* | Directory for devcoder init logs. | `echo_module.sh:12` |
-| `CUSTOM_USER` | `abc` | Legacy internal username used by nodejs/pip3/openclaw/homebrew init. | `init-config-bashrc/run:15`, `init-devcoder-nodejs/run:132` |
+| `CUSTOM_USER` | follows `DESKTOP_USER` when set via compose; falls back to `abc` (internal) when unset | Legacy internal username used by nodejs/pip3/openclaw/homebrew init. | `docker-compose.yaml:42`, `init-config-bashrc/run:15`, `init-devcoder-nodejs/run:132` |
 | `ABC_PASSWORD` | *(empty)* | Legacy password for the `abc` user. | `init-chown-config/run:45` |
 | `RUSTDESK_INSTALL` | `false` | Install RustDesk (`false`/`proot`/`system`). | `init-devcoder-rustdesk/run:12` |
 | `NGROK_AUTHTOKEN` | *(empty)* | ngrok authentication token. | `init-devcoder-ngrok/run:16` |

@@ -20,7 +20,7 @@ DESKTOP_USER="${DESKTOP_USER:-user}"
 
 if ! id "$DESKTOP_USER" >/dev/null 2>&1; then
   say "❌ Desktop user '$DESKTOP_USER' does not exist — cannot install OpenBot."
-  exit 0
+  exit 1
 fi
 
 USER_UID=$(id -u "$DESKTOP_USER")
@@ -51,19 +51,21 @@ else
   if ! curl -fsSLo "$tmpdir/$asset" "$url"; then
     say "❌ Failed to download OpenBot from $url"
     rm -rf "$tmpdir"
-    exit 0
+    exit 1
   fi
   chmod +x "$tmpdir/$asset"
 
   say "Downloading SHA256SUMS-linux.txt ..."
   if curl -fsSLo "$tmpdir/SHA256SUMS-linux.txt" "$sums_url"; then
-    expected=$(grep -E "^[^ ]+  $(printf '%s' "$asset" | sed 's/[]\&/|.*+?{}()[]$^[]/\\&/g')$" "$tmpdir/SHA256SUMS-linux.txt" 2>/dev/null | awk '{print $1}' || true)
+    # m4: anchored, fixed-string-safe match on the sums file (the old sed-escaped
+    # grep was a no-op and left '.' unescaped in the pattern).
+    expected=$(awk -v a="$asset" '$1 ~ /^[0-9a-f]{64}$/ && $2 == a {print $1; exit}' "$tmpdir/SHA256SUMS-linux.txt" 2>/dev/null || true)
     if [ -n "$expected" ]; then
       say "Verifying sha256 for $asset ..."
       if ! (cd "$tmpdir" && echo "$expected  $asset" | sha256sum -c -); then
         say "❌ OpenBot sha256 verification failed — aborting install."
         rm -rf "$tmpdir"
-        exit 0
+        exit 1
       fi
       say "✅ sha256 verified."
     else
@@ -78,7 +80,7 @@ else
   if ! (cd "$tmpdir/extract" && "$tmpdir/$asset" --appimage-extract >/dev/null 2>&1); then
     say "❌ Failed to extract the OpenBot AppImage."
     rm -rf "$tmpdir"
-    exit 0
+    exit 1
   fi
 
   mkdir -p "$APP_DIR"

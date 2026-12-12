@@ -19,6 +19,13 @@ if [ "$DESKTOP_USER" = "abc" ]; then
   exit 0
 fi
 
+# m2: DESKTOP_USER is passed to useradd; a value starting with '-' would parse as
+# useradd flags. Enforce a safe POSIX username shape.
+if ! printf '%s' "$DESKTOP_USER" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$'; then
+  say "❌ DESKTOP_USER='$DESKTOP_USER' is not a valid username (must match ^[a-z_][a-z0-9_-]{0,31}$)."
+  exit 1
+fi
+
 if [ "$DESKTOP_USER" = "root" ]; then
   say "❌ DESKTOP_USER=root is forbidden — refusing a root RDP login. Skipping."
   exit 0
@@ -76,11 +83,16 @@ fi
 # --- /config must be writable by the desktop user ---
 # /config is the shared volume root: ownership goes to the desktop user (it is the
 # human login) and the PGID group keeps group access for abc's services.
+# Recursive on purpose: the base image's own init re-chowns /config -R to abc (PUID)
+# on EVERY boot, so a top-dir-only chown leaves inner dirs (.config, .codium,
+# autostart, openbot .desktop) owned by 911 and the desktop user cannot write them.
+# /config is app-config-scale here, not a projects tree.
 USER_UID=$(id -u "$DESKTOP_USER")
 DIR_OWNER=$(stat -c '%u' "$HOME_DIR" 2>/dev/null || echo "-1")
 if [ "$DIR_OWNER" != "$USER_UID" ]; then
-  chown "$USER_UID":"$PGID" "$HOME_DIR" 2>/dev/null \
-    && say "✅ Ownership of $HOME_DIR set to $DESKTOP_USER:$PGID (non-recursive)." \
+  say "◾ Re-owning $HOME_DIR recursively to $DESKTOP_USER:$PGID (first boot on this volume may take a moment)."
+  chown -R "$USER_UID":"$PGID" "$HOME_DIR" 2>/dev/null \
+    && say "✅ Ownership of $HOME_DIR set to $DESKTOP_USER:$PGID (recursive)." \
     || say "⚠️  warn: could not chown $HOME_DIR (continuing)"
 fi
 # Group-write + setgid so both the desktop user and abc (same PGID group) can write.

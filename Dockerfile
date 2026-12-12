@@ -49,12 +49,17 @@ RUN set -eux; \
       python-is-python3 \
       python3-pip \
       gdb \
-      libfuse3-3 \
+      # libpulse0: runtime dep of the VSCodium .deb; libxkbfile1: codium .deb dep
+      libpulse0 \
+      libxkbfile1 \
       scite; \
     rm -rf /var/lib/apt/lists/*
 
 # VSCodium: pinned .deb from GitHub releases, arch-mapped (amd64/arm64), sha256-verified.
+# apt-get update is required here: the previous layer wiped /var/lib/apt/lists and
+# `dpkg -i || apt-get -f install` needs working package lists to resolve deps.
 RUN set -eux; \
+    apt-get update; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
       amd64) codium_sha="${VSCODIUM_SHA256_AMD64}" ;; \
@@ -72,6 +77,7 @@ RUN set -eux; \
 # sha256-verified before install; skipped with a log line on other architectures.
 RUN set -eux; \
     if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
+      apt-get update; \
       curl -fsSLo /tmp/linrdp.deb \
         "https://github.com/azdolinski/linrdp/releases/download/v${LINRDP_VERSION}/linrdp_${LINRDP_VERSION}_amd64.deb"; \
       echo "${LINRDP_SHA256_AMD64}  /tmp/linrdp.deb" | sha256sum -c -; \

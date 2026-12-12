@@ -12,12 +12,12 @@
 set -e
 
 if [ -z "${DISPLAY:-}" ]; then
-  # When launched from a menu/shortcut with no DISPLAY, try to attach to the
-  # active X session that belongs to DESKTOP_USER. This only matters for local
-  # ad-hoc launches, not for the openbox autostart path.
-  DESKTOP_USER="${DESKTOP_USER:-user}"
-  ACTIVE_DISPLAY=$(ps -eo user,args 2>/dev/null | awk -v u="$DESKTOP_USER" '$1==u && /openbox-session/ { for(i=2;i<=NF;i++) if($i ~ /^DISPLAY=/) print $i; exit }' | head -1 | cut -d= -f2)
-  export DISPLAY="${ACTIVE_DISPLAY:-:0}"
+  # m3: linrdp sets DISPLAY in the session env, not in argv — a ps-args scan can
+  # never find it, and a ":0" fallback is wrong for displays 10-99. Outside an
+  # RDP session there is no valid display to attach to: fail loudly instead of
+  # opening a window on a random X server.
+  echo "openbot: DISPLAY is not set — not launched inside an RDP session (start OpenBot from the desktop)." >&2
+  exit 1
 fi
 
 APP_DIR="/opt/OpenBot/app"

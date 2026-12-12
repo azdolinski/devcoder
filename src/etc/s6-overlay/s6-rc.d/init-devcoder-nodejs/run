@@ -164,7 +164,7 @@ fi
 
 install_nodejs_dev_environment || {
   say "❌ Node installation failed; skipping npm installs."
-  exit 0
+  exit 1
 }
 
 install_nvm "$TARGET_HOME"

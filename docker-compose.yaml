@@ -81,7 +81,8 @@ services:
       - devcoder
     ports:
       - ${SSHD_PORT:-2022}:2022     # SSH daemon (set SSHD_PORT to enable)
-      - 3390:3390                   # RDP/linrdp greeter listener
+      # Mapping is inert unless LINRDP_INSTALL=true (no linrdp listener otherwise)
+      - "${LINRDP_PORT:-3390}:${LINRDP_PORT:-3390}"   # RDP/linrdp greeter listener
     shm_size: 2gb
     restart: unless-stopped
 

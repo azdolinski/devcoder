@@ -58,6 +58,11 @@ if grep -q '__LINRDP_PORT__' "$CONFIG_FILE" 2>/dev/null; then
   say "✅ Rendered linrdp listener port ${LINRDP_PORT} into $CONFIG_FILE."
 else
   say "◾ $CONFIG_FILE already configured (no placeholder) — leaving user config untouched."
+  # m1: warn when an existing config binds a port different from LINRDP_PORT.
+  existing_port=$(grep -Eo 'bind:[[:space:]]*[0-9.]+:[0-9]+' "$CONFIG_FILE" 2>/dev/null | grep -Eo '[0-9]+$' | head -n1)
+  if [ -n "$existing_port" ] && [ "$existing_port" != "$LINRDP_PORT" ]; then
+    say "⚠️  warn: configured port $existing_port differs from LINRDP_PORT=$LINRDP_PORT — keeping existing config."
+  fi
 fi
 
 chmod 0600 "$CONFIG_FILE" 2>/dev/null || true
