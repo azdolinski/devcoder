@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=OpenBot
+GenericName=AI Coding Agent
+Exec=/usr/bin/openbot
+Icon=/usr/share/pixmaps/openbot.png
+Type=Application
+Categories=Development;
+Terminal=false

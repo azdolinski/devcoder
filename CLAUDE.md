@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-DevCoder is a containerized development environment based on [linuxserver/vscodium-web](https://github.com/linuxserver/docker-vscodium). It provides VSCodium IDE accessible via web browser with pre-installed development tools, extensions, and services.
+DevCoder is a containerized development environment based on [lscr.io/linuxserver/baseimage-debian:trixie](https://github.com/linuxserver/docker-baseimage-debian). It provides VSCodium as a desktop IDE reachable only via RDP through the linrdp greeter (port 3390) with pre-installed development tools, extensions, and services.
 
 ## Build & Run Commands
 
@@ -47,7 +47,7 @@ gh run view <run-id>
 ### Container Stack
 - **Xvfb**: X11 server (DISPLAY)
 - **Openbox**: Window manager
-- **Selkies**: Browser-based GUI streaming
+- **linrdp**: RDP greeter and TLS listener (port 3390, amd64 only)
 - **VSCodium**: Main application (IDE)
 - **s6-overlay**: Service management and initialization
 
@@ -102,8 +102,8 @@ DevCoder uses ENV vars to replace LinuxServer Docker Mods. Key mappings:
 | User ID | `PUID` | 911 |
 | Group ID | `PGID` | 911 |
 | SSH Port | `SSHD_PORT` | (empty = disabled) |
-| HTTP Auth User | `CUSTOM_USER` | abc |
-| HTTP Auth Password | `PASSWORD` | (required) |
+| Legacy internal username | `CUSTOM_USER` | abc |
+| Password (fallback for `DESKTOP_PASSWORD`) | `PASSWORD` | (empty) |
 | Codium Extensions | `INSTALL_CODIUM_EXTENSIONS` | See docker-compose.yaml |
 | NPM Packages | `INSTALL_NPM_PACKAGES` | `@anthropic-ai/claude-code` |
 | PIP3 Packages | `INSTALL_PIP3_PACKAGES` | `pandas` |
@@ -114,7 +114,7 @@ DevCoder uses ENV vars to replace LinuxServer Docker Mods. Key mappings:
 | OpenClaw Port | `OPENCLAW_PORT` | 18789 |
 | Homebrew | `INSTALL_HOMEBREW` | false |
 | OpenClaw Bind | `OPENCLAW_BIND` | loopback |
-| APT Packages | `APT_PACKAGES` | (empty) |
+| APT Packages | `INSTALL_APT_PACKAGES` | (empty) |
 
 ### Dynamic Package Installation System
 

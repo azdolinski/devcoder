@@ -1,22 +1,38 @@
-#! /bin/bash
+#!/bin/sh
+# openbox-session autostart for devcoder v0.9.0
+# This file is sourced by /usr/lib/<arch>/openbox-autostart.
+# All long-lived apps are backgrounded so openbox-session keeps running.
 
-
+# Copy the desktop environment config to the user's writable config dir on
+# first login so the user can edit it without touching the read-only image.
 if [ ! -f "$HOME/.config/openbox/rc.xml" ]; then
-    mkdir -p "$HOME/.config/openbox"
-    cp /defaults/rc.xml "$HOME/.config/openbox/rc.xml"
-    openbox --reconfigure
+    mkdir -p "$HOME/.config/openbox" "$HOME/.config/tint2"
+    cp /defaults/rc.xml "$HOME/.config/openbox/rc.xml" 2>/dev/null || true
+    cp /defaults/menu.xml "$HOME/.config/openbox/menu.xml" 2>/dev/null || true
+    cp /defaults/tint2/tint2rc "$HOME/.config/tint2/tint2rc" 2>/dev/null || true
+    openbox --reconfigure >/dev/null 2>&1 || true
 fi
 
-xdg-mime default thunar.desktop inode/directory
+# Use Thunar as the default file manager.
+xdg-mime default thunar.desktop inode/directory 2>/dev/null || true
 
+# Top panel.
 if [ -f "$HOME/.config/tint2/tint2rc" ]; then
-    dbus-launch tint2 -c "$HOME/.config/tint2/tint2rc" > /dev/null 2>&1 &
+    dbus-launch tint2 -c "$HOME/.config/tint2/tint2rc" >/dev/null 2>&1 &
 else
-    dbus-launch tint2 -c /defaults/tint2/tint2rc > /dev/null 2>&1 &
+    dbus-launch tint2 -c /defaults/tint2/tint2rc >/dev/null 2>&1 &
 fi
 
-# Start terminal with black background
-terminator > /dev/null 2>&1 &
+# Terminal.
+terminator >/dev/null 2>&1 &
 
-# Start VSCodium
-dbus-launch codium --password-store="gnome-libsecret"
+# OpenBot — guard on installed presence, give the session a moment to settle.
+if command -v openbot >/dev/null 2>&1 && [ -x /usr/bin/openbot ]; then
+    (
+        sleep 8
+        exec openbot
+    ) >/dev/null 2>&1 &
+fi
+
+# VSCodium — kept from v0.8.0 autostart; starts last and blocks no earlier app.
+dbus-launch codium >/dev/null 2>&1 &

@@ -54,7 +54,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Get tag from workflow_run or current event
         id: get_tag
@@ -80,7 +80,7 @@ jobs:
             echo "TAG=" >> $GITHUB_OUTPUT
           else
             # Pull request or other event
-            VERSION=$(node -e "console.log(require('./version.json').version)" 2>/dev/null || echo "latest")
+            VERSION="latest"
             TAG="$VERSION"
             echo "TAG=$TAG" >> $GITHUB_OUTPUT
           fi
@@ -103,7 +103,7 @@ jobs:
             VERSION="manual"
             echo "DEBUG: Using manual image_ref: '$IMAGE_REF'"
           else
-            VERSION=$(node -e "console.log(require('./version.json').version)" 2>/dev/null || echo "latest")
+            VERSION="latest"
             IMAGE_REF="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${VERSION}"
             echo "DEBUG: Using fallback version: '$VERSION'"
           fi
@@ -121,7 +121,7 @@ jobs:
     
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build test image (for PRs)
         if: ${{ github.event_name == 'pull_request' }}
@@ -166,7 +166,7 @@ jobs:
     
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build Docker image
         if: ${{ env.SNYK_TOKEN != '' }}
@@ -231,7 +231,7 @@ jobs:
     
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build test image (for PRs)
         if: ${{ github.event_name == 'pull_request' }}
@@ -245,7 +245,7 @@ jobs:
 
       - name: Install Dockle
         run: |
-          curl -sL https://github.com/goodwithtech/dockle/releases/download/v0.4.14/dockle_0.4.14_Linux-64bit.tar.gz | tar -xz
+          curl -sL https://github.com/goodwithtech/dockle/releases/download/v0.4.15/dockle_0.4.15_Linux-64bit.tar.gz | tar -xz
           sudo mv dockle /usr/local/bin/
 
       - name: Run Dockle container image linter
@@ -263,7 +263,7 @@ jobs:
     
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Generate security report
         run: |
@@ -295,7 +295,7 @@ jobs:
           echo "- Address any CRITICAL or HIGH severity vulnerabilities found" >> security-report.md
 
       - name: Upload security report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: security-report-${{ needs.extract-version.outputs.version }}
           path: security-report.md

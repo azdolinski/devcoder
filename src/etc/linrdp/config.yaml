@@ -1,0 +1,25 @@
+# linrdp configuration — devcoder v0.9.0
+#
+# TEMPLATE: init-devcoder-linrdp substitutes the placeholder __LINRDP_PORT__
+# with the value of ${LINRDP_PORT:-3390} on first boot. Once substituted, the
+# file is yours: the init script never overwrites a config without the
+# placeholder, so custom edits survive container recreation.
+#
+# Only real v0.1.2 schema keys are used here (verified against
+# linrdp/src/config/mod.rs @ v0.1.2 — see .plans/v0.9.0-prep-facts.md).
+# There is NO upstream key for the session user or the session command:
+# the greeter asks for username/password (checked against the system account
+# via PAM), and the x11 backend runs the first X11 .desktop in
+# /usr/share/xsessions — for us: openbox.desktop → openbox-session.
+
+listeners:
+  - bind: 0.0.0.0:__LINRDP_PORT__
+    auth: greeter
+
+session:
+  backend: x11
+  display_range: 10-99
+
+# tls: omitted on purpose — cert/key null/absent means linrdp generates a
+# self-signed certificate automatically.
+# log: omitted — upstream defaults (level info, /var/log/linrdp/linrdp.log).
