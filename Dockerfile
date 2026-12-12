@@ -13,6 +13,10 @@ ARG VSCODIUM_SHA256_ARM64=7b0c60ea1592287d44669a63ac09092790f05bbd119e3bccc3f94d
 ARG LINRDP_VERSION=0.1.2
 ARG LINRDP_SHA256_AMD64=9036831c030a44f58dd69fbc0c3cef7129038913d965498859a8e2efe5a0602f
 
+# libpulse0: linrdp .deb runtime dep; libxkbfile1: codium .deb dep
+# (comment must stay OUTSIDE the backslash-continuation list: bash treats a
+# mid-list comment line as end-of-command, so the next package name would be
+# executed as a command under set -eux — verified by test)
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
@@ -49,7 +53,6 @@ RUN set -eux; \
       python-is-python3 \
       python3-pip \
       gdb \
-      # libpulse0: linrdp .deb runtime dep; libxkbfile1: codium .deb dep
       libpulse0 \
       libxkbfile1 \
       scite; \
