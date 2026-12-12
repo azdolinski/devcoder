@@ -5,6 +5,47 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-12
+
+### Added 🆕
+- 🖥️ **LinRDP RDP server integration (v0.1.2)**: RDP-only desktop access (amd64 images)
+  - New `init-devcoder-linrdp` and `svc-devcoder-linrdp` services
+  - Per-session Xvfb display + Openbox window manager
+  - Port 3390 greeter for the initial connection
+  - Added `LINRDP_INSTALL` ENV to enable the RDP server
+  - Added `LINRDP_PORT` ENV to configure the RDP port
+- 👤 **Configurable desktop user**:
+  - Added `DESKTOP_USER` ENV (default `user`) for the desktop session
+  - Password via `DESKTOP_PASSWORD` or `PASSWORD`
+- 🤖 **OpenBot v0.88.0 auto-install & desktop autostart**:
+  - Added `OPENBOT_INSTALL`, `OPENBOT_MODE` and `OPENBOT_VERSION` ENVs
+  - SHA256 checksum verification of the downloaded release
+  - Extract mode is the default installation mode
+  - OpenBot autostarts in the desktop session
+  - Note: OpenBot is distributed under the PolyForm Noncommercial 1.0.0 license
+
+### Changed 🔄
+- 🏗️ **Base image**: migrated from `linuxserver/vscodium` (Selkies web desktop) to `lscr.io/linuxserver/baseimage-debian:trixie`
+  - RDP-only desktop: web ports 3000/3001/3002 and Selkies/Pixelflux envs removed
+- 📦 **Node.js via pinned nodejs.org tarball** (v24.24.0 + SHA256 verification) instead of NodeSource, which dropped Debian Trixie support
+  - Yarn Classic now installed via npm
+  - NVM bumped to v0.42.0
+- ⬆️ **Syncthing**: apt component updated to `stable-v2`
+- 🔧 **GitHub Actions**: updated to current majors (checkout/setup-node/upload-artifact v7, docker actions v4–v7, anchore/scan-action v7, codeql v4, dockle 0.4.15)
+- 📝 **Documentation**: README rewritten in English
+
+### Fixed 🐛
+- 🔧 **ENV naming**: `APT_PACKAGES` → `INSTALL_APT_PACKAGES` alignment across apt-installer and docs
+- 🧩 **echo_module.sh**: implemented the missing `parse_config_file` helper
+- 🐛 **init-devcoder-nodejs**: no longer skips Node install when `INSTALL_OPENCLAW=true` without `INSTALL_NPM_PACKAGES`
+- 🗑️ **Workflows**: removed dead `version.json` references
+
+### Removed 🗑️
+- 🌐 **Selkies web desktop stack**: services, ports and healthcheck removed
+- 📄 **Unused root `package.json` and `package-lock.json`**
+
+---
+
 ## [0.8.0] - 2026-02-19
 
 ### Added 🆕
