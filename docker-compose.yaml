@@ -1,13 +1,15 @@
-# -> https://github.com/linuxserver/docker-baseimage-selkies
-#   -> https://github.com/linuxserver/docker-vscodium
-# 
-# proot-apps install filezilla - portable applications installed to the user's persistent $HOME directory
+# devcoder v0.9.0 — containerized development desktop
+# Reached ONLY via RDP through the linrdp greeter on port 3390.
+# Web browser access was intentionally REMOVED in v0.9.0 (RDP-only desktop).
+# SSH remains a terminal alternative: set SSHD_PORT to enable it.
+#
+# proot-apps (filezilla etc.) was a Selkies-webtop feature and is gone in v0.9.0
 
 services:
   devcoder:
     hostname: devcoder
     container_name: devcoder
-    # image: ghcr.io/azdolinski/devcoder:v0.6.5
+    # image: ghcr.io/azdolinski/devcoder:v0.9.0
     build:
       context: .
       dockerfile: Dockerfile
@@ -15,27 +17,39 @@ services:
       - IPC_LOCK              # Required for keyring functionality.
     security_opt:
       - seccomp:unconfined    # Allows all syscalls (fixes GUI compatibility issues)
-    privileged: true          # required for docker-in-docker
-                              # containers with --privileged are not secure, because all security options that containers provide are disabled, 
-                              # and because of that can take full root control of the host. Only use --privileged in exceptional situations.
     env_file:
       - path: .env
         required: false
     environment:
       PUID: ${PUID:-911}          # user ID
       PGID: ${PGID:-911}          # group ID
-      DEBUG_DEVCODER: ${DEBUG_DEVCODER:-true}
       TZ: ${TZ:-Etc/UTC}
-      CUSTOM_USER: ${CUSTOM_USER:-devcoder}               # HTTP user name - abc is default.
-      PASSWORD: ${PASSWORD:-devcoder1234}                 # HTTP user password - not set by default.
-      SSHD_PORT: ${SSHD_PORT:-}                           # SSHD port - default off - set port to enable
-      #NO_DECOR: true                               # If true -> the application will run without window borders for use as a PWA. (Decor can be enabled and disabled with Ctrl+Shift+d)
-      #PIXELFLUX_WAYLAND: true                      # Enable Wayland support - only with GPU
+      # v0.9.0 desktop user (default 'user'); used by the RDP/linrdp greeter.
+      DESKTOP_USER: ${DESKTOP_USER:-user}
+      # v0.9.0 desktop password; falls back to PASSWORD if not set. A random password is generated if neither is set.
+      DESKTOP_PASSWORD: ${DESKTOP_PASSWORD:-${PASSWORD:-}}
+      # Install the linrdp RDP greeter (amd64 only). Default false.
+      LINRDP_INSTALL: ${LINRDP_INSTALL:-false}
+      # Port the linrdp greeter listens on. Default 3390.
+      LINRDP_PORT: ${LINRDP_PORT:-3390}
+      # Install OpenBot desktop app (third-party app; enabling = accepting PolyForm Noncommercial 1.0.0). Default false.
+      OPENBOT_INSTALL: ${OPENBOT_INSTALL:-false}
+      # OpenBot install mode: 'extract' (default, no fuse) or 'appimage' (requires /dev/fuse and full container rights). Default extract.
+      OPENBOT_MODE: ${OPENBOT_MODE:-extract}
+      # OpenBot release to install. Default v0.88.0.
+      OPENBOT_VERSION: ${OPENBOT_VERSION:-v0.88.0}
+      # Legacy username consumed by nodejs/pip3/homebrew init; defaults to the desktop user.
+      CUSTOM_USER: ${CUSTOM_USER:-${DESKTOP_USER:-user}}
+      # Legacy fallback password; used when DESKTOP_PASSWORD is not set.
+      PASSWORD: ${PASSWORD:-}
+      # SSHD port - default off - set port to enable
+      SSHD_PORT: ${SSHD_PORT:-}
+      DEBUG_DEVCODER: ${DEBUG_DEVCODER:-true}
       #DOCKER_MODS: |
       #  linuxserver/mods:universal-package-install
       #  linuxserver/mods:universal-docker-in-docker
       INSTALL_APT_PACKAGES: |
-        libfuse2
+        sqlite3
       INSTALL_PIP3_PACKAGES: |
         pandas
       INSTALL_CODIUM_EXTENSIONS: |
@@ -57,7 +71,7 @@ services:
       INSTALL_OPENCLAW: true
       INSTALL_HOMEBREW: false  # Set to "true" to install Homebrew package manager
     volumes:
-      - ./data/config:/config       # SUGGEST: /config is default home directory for user abc (uid: 911)
+      - ./data/config:/config       # SUGGEST: /config is the desktop user's persistent home directory.
       - ./data/root:/root           # EXAMPLE: /root is default home directory for root (uid: 0)
       - .:/mnt/self                 # EXAMPLE: self directory mounted to /mnt/self
       - /mnt/data:/projects         # EXAMPLE: map host projects to inside container to /projects
@@ -66,17 +80,14 @@ services:
     networks:
       - devcoder
     ports:
-      - ${APP_PORT:-8443}:3001      # default internal port: 3001 is HTTPS (3000 is HTTP)
-      - ${SSHD_PORT:-2022}:2022     # default internal port: 2022 is SSHD
+      - ${SSHD_PORT:-2022}:2022     # SSH daemon (set SSHD_PORT to enable)
+      - 3390:3390                   # RDP/linrdp greeter listener
     shm_size: 2gb
     restart: unless-stopped
-    healthcheck:
-      test: ['CMD', 'curl', '--fail-with-body', 'http://localhost:3000/']
 
 networks:
   devcoder:
     name: devcoder
-
 
 
 # ==============================================================================
@@ -87,31 +98,31 @@ networks:
 # AVAILABLE MODS (28):
 # -------------------
 # linuxserver/mods:universal-package-install       - Universal package installer
-# linuxserver/mods:code-server-awscli              - AWS CLI - narzędzia linii poleceń AWS
-# linuxserver/mods:universal-docker                - Docker CLI - klient Docker
-# linuxserver/mods:universal-docker-in-docker      - Docker-in-Docker - pełny Docker daemon
-# linuxserver/mods:code-server-dotnet              - .NET SDK - platforma deweloperska Microsoft
-# linuxserver/mods:code-server-extension-arguments - Extension Arguments - argumenty dla rozszerzeń        <--- BROKEN !!!
-# linuxserver/mods:code-server-flutter             - Flutter SDK - framework UI od Google
-# linuxserver/mods:code-server-golang              - Go - język programowania
+# linuxserver/mods:code-server-awscli              - AWS CLI - command line tools for AWS
+# linuxserver/mods:universal-docker                - Docker CLI - Docker client
+# linuxserver/mods:universal-docker-in-docker      - Docker-in-Docker - full Docker daemon
+# linuxserver/mods:code-server-dotnet              - .NET SDK - Microsoft development platform
+# linuxserver/mods:code-server-extension-arguments - Extension Arguments - arguments for extensions        <--- BROKEN !!!
+# linuxserver/mods:code-server-flutter             - Flutter SDK - Google UI framework
+# linuxserver/mods:code-server-golang              - Go - programming language
 # linuxserver/mods:code-server-java11              - Java 11 JDK
-# linuxserver/mods:code-server-julia               - Julia - język do obliczeń naukowych
+# linuxserver/mods:code-server-julia               - Julia - language for scientific computing
 # linuxserver/mods:code-server-nodejs              - Node.js runtime
-# linuxserver/mods:code-server-npmglobal           - npm global packages - globalne paczki npm
+# linuxserver/mods:code-server-npmglobal           - npm global packages - global Node.js packages
 # linuxserver/mods:code-server-nvm                 - NVM - Node Version Manager
 # linuxserver/mods:code-server-php                 - PHP interpreter
 # linuxserver/mods:code-server-php8                - PHP 8.x
 # linuxserver/mods:code-server-php-cli             - PHP CLI
-# linuxserver/mods:code-server-pnpm                - pnpm - szybki menedżer pakietów Node.js
+# linuxserver/mods:code-server-pnpm                - pnpm - fast Node.js package manager
 # linuxserver/mods:code-server-powershell          - PowerShell Core
-# linuxserver/mods:code-server-prolog              - Prolog - język programowania logicznego
+# linuxserver/mods:code-server-prolog              - Prolog - logic programming language
 # linuxserver/mods:code-server-python3             - Python 3
-# linuxserver/mods:code-server-python3-poetry      - Poetry - menedżer zależności Python
-# linuxserver/mods:code-server-r                   - R - język do analiz statystycznych
+# linuxserver/mods:code-server-python3-poetry      - Poetry - Python dependency manager
+# linuxserver/mods:code-server-r                   - R - language for statistical analysis
 # linuxserver/mods:code-server-ros2                - ROS2 - Robot Operating System 2
-# linuxserver/mods:code-server-rust                - Rust - język programowania systemowego
-# linuxserver/mods:code-server-scikit-learn        - scikit-learn - biblioteka machine learning
-# linuxserver/mods:code-server-shellcheck          - ShellCheck - linter dla skryptów bash/sh
+# linuxserver/mods:code-server-rust                - Rust - systems programming language
+# linuxserver/mods:code-server-scikit-learn        - scikit-learn - machine learning library
+# linuxserver/mods:code-server-shellcheck          - ShellCheck - linter for bash/sh scripts
 # linuxserver/mods:code-server-svn                 - SVN - Apache Subversion
 # linuxserver/mods:code-server-terraform           - Terraform - Infrastructure as Code
 # linuxserver/mods:code-server-zsh                 - Zsh - Z Shell
