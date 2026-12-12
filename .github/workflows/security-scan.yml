@@ -212,10 +212,15 @@ jobs:
           sarif merge snyk.sarif \
             --output-file snyk-container.sarif \
             --log "Optimize;Minify"
-          
+
+          jq '.runs[].tool.driver.rules[]? |= (if (.help | type) == "object" and .help.text == null then .help.text = (.help.markdown // "See rule documentation.") else . end)' snyk-container.sarif > snyk-container.tmp.sarif
+          mv snyk-container.tmp.sarif snyk-container.sarif
+
           echo "✅ Merged SARIF runs → snyk-container.sarif"
           echo "  Final runs count: $(jq '.runs | length' snyk-container.sarif)"
           echo "  Final results count: $(jq '.runs[0].results | length' snyk-container.sarif)"
+          echo "  Rules missing help.text: $(jq '[.runs[].tool.driver.rules[]? | select((.help | type) == "object" and .help.text == null)] | length' snyk-container.sarif)"
+          jq -e '[.runs[].tool.driver.rules[]? | select((.help | type) == "object" and .help.text == null)] | length == 0' snyk-container.sarif > /dev/null
 
       - name: Upload Snyk Container results to GitHub Security tab
         if: ${{ always() && env.SNYK_TOKEN != '' && hashFiles('snyk-container.sarif') != '' }}
