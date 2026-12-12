@@ -1,0 +1,12 @@
+#!/usr/bin/with-contenv bash
+# shellcheck shell=bash
+# Cleanup when the linrdp service goes down: stop the daemon and kill stray
+# Xvfb displays left behind by dead sessions. linrdp allocates displays from
+# session.display_range 10-99, so sessions appear as 'Xvfb :NN' with NN in 10-99.
+linrdp daemon stop >/dev/null 2>&1 || true
+
+for pid in $(ps -eo pid,args 2>/dev/null | grep -E 'Xvfb :[1-9][0-9]\b' | grep -v grep | awk '{print $1}'); do
+  kill "$pid" >/dev/null 2>&1 || true
+done
+
+exit 0

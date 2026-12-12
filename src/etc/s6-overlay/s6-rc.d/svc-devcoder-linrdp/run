@@ -1,0 +1,37 @@
+#!/usr/bin/with-contenv bash
+# shellcheck shell=bash
+# linrdp RDP service. Supervises the linrdp background daemon:
+# 'linrdp daemon start' launches it, then we poll 'linrdp daemon status';
+# if the daemon dies we exit non-zero so s6 restarts the service.
+source /etc/s6-overlay/s6-rc.d/echo_module.sh
+set_module_name "svc-devcoder-linrdp"
+
+LINRDP_INSTALL="${LINRDP_INSTALL:-false}"
+
+if [ "$LINRDP_INSTALL" != "true" ]; then
+  echo "◾ LINRDP_INSTALL is not 'true' — service disabled, idling."
+  exec sleep infinity
+fi
+
+if ! command -v linrdp >/dev/null 2>&1; then
+  echo "◾ linrdp binary not found (unsupported architecture?) — service disabled, idling."
+  exec sleep infinity
+fi
+
+mkdir -p /run/linrdp /var/lib/linrdp /var/log/linrdp
+chmod 0700 /run/linrdp /var/lib/linrdp
+
+echo "▶️  Starting linrdp daemon"
+if ! linrdp daemon start; then
+  echo "❌ 'linrdp daemon start' failed — idling instead of crash-looping (check the log above)."
+  exec sleep infinity
+fi
+
+# Light supervision loop: verify the daemon stays up.
+while true; do
+  sleep 10
+  if ! linrdp daemon status >/dev/null 2>&1; then
+    echo "❌ linrdp daemon is no longer running — exiting so s6 restarts the service."
+    exit 1
+  fi
+done

@@ -1,0 +1,135 @@
+#!/usr/bin/with-contenv bash
+# shellcheck shell=bash
+# Installs OpenBot v0.88.0 (nightly-labs/openbot) as an extracted Electron app.
+# Gated on OPENBOT_INSTALL=true. Idempotent via version marker in /opt/OpenBot.
+source /etc/s6-overlay/s6-rc.d/echo_module.sh
+set_module_name "init-devcoder-openbot"
+
+say "▶️  Start OpenBot installer"
+
+OPENBOT_INSTALL="${OPENBOT_INSTALL:-false}"
+if [ "$OPENBOT_INSTALL" != "true" ]; then
+  say "◾ OPENBOT_INSTALL is not 'true' — skipping."
+  exit 0
+fi
+
+OPENBOT_VERSION="${OPENBOT_VERSION:-v0.88.0}"
+# Asset names use the version WITHOUT the leading v.
+OPENBOT_ASSET_VERSION="${OPENBOT_VERSION#v}"
+DESKTOP_USER="${DESKTOP_USER:-user}"
+
+if ! id "$DESKTOP_USER" >/dev/null 2>&1; then
+  say "❌ Desktop user '$DESKTOP_USER' does not exist — cannot install OpenBot."
+  exit 0
+fi
+
+USER_UID=$(id -u "$DESKTOP_USER")
+USER_GID=$(id -g "$DESKTOP_USER")
+USER_HOME=$(getent passwd "$DESKTOP_USER" | cut -d: -f6)
+
+APP_DIR="/opt/OpenBot"
+VERSION_FILE="$APP_DIR/.version"
+
+if [ -f "$VERSION_FILE" ] && [ "$(cat "$VERSION_FILE" 2>/dev/null)" = "$OPENBOT_VERSION" ]; then
+  say "◾ OpenBot $OPENBOT_VERSION already installed, skipping extraction."
+else
+  MACHINE=$(uname -m)
+  case "$MACHINE" in
+    x86_64) asset="OpenBot-${OPENBOT_ASSET_VERSION}-x86_64.AppImage" ;;
+    aarch64|arm64) asset="OpenBot-${OPENBOT_ASSET_VERSION}-arm64.AppImage" ;;
+    *)
+      say "❌ Unsupported architecture for OpenBot: $MACHINE"
+      exit 0
+      ;;
+  esac
+
+  url="https://github.com/nightly-labs/openbot/releases/download/${OPENBOT_VERSION}/${asset}"
+  sums_url="https://github.com/nightly-labs/openbot/releases/download/${OPENBOT_VERSION}/SHA256SUMS-linux.txt"
+
+  tmpdir=$(mktemp -d)
+  say "Downloading $asset ..."
+  if ! curl -fsSLo "$tmpdir/$asset" "$url"; then
+    say "❌ Failed to download OpenBot from $url"
+    rm -rf "$tmpdir"
+    exit 0
+  fi
+  chmod +x "$tmpdir/$asset"
+
+  say "Downloading SHA256SUMS-linux.txt ..."
+  if curl -fsSLo "$tmpdir/SHA256SUMS-linux.txt" "$sums_url"; then
+    expected=$(grep -E "^[^ ]+  $(printf '%s' "$asset" | sed 's/[]\&/|.*+?{}()[]$^[]/\\&/g')$" "$tmpdir/SHA256SUMS-linux.txt" 2>/dev/null | awk '{print $1}' || true)
+    if [ -n "$expected" ]; then
+      say "Verifying sha256 for $asset ..."
+      if ! (cd "$tmpdir" && echo "$expected  $asset" | sha256sum -c -); then
+        say "❌ OpenBot sha256 verification failed — aborting install."
+        rm -rf "$tmpdir"
+        exit 0
+      fi
+      say "✅ sha256 verified."
+    else
+      say "⚠️  $asset is NOT listed in SHA256SUMS-linux.txt — continuing without verification (arm64 builds currently have no published hash)."
+    fi
+  else
+    say "⚠️  Could not fetch SHA256SUMS-linux.txt — continuing without verification."
+  fi
+
+  # Extract the squashfs so the launcher can run it without /dev/fuse.
+  mkdir -p "$tmpdir/extract"
+  if ! (cd "$tmpdir/extract" && "$tmpdir/$asset" --appimage-extract >/dev/null 2>&1); then
+    say "❌ Failed to extract the OpenBot AppImage."
+    rm -rf "$tmpdir"
+    exit 0
+  fi
+
+  mkdir -p "$APP_DIR"
+  rm -rf "$APP_DIR/app"
+  mv "$tmpdir/extract/squashfs-root" "$APP_DIR/app"
+  cp "$tmpdir/$asset" "$APP_DIR/OpenBot.AppImage"
+  chmod +x "$APP_DIR/OpenBot.AppImage"
+  rm -rf "$tmpdir"
+
+  # Electron setuid sandbox — required for Chromium renderer sandbox, NO --no-sandbox.
+  if [ -f "$APP_DIR/app/chrome-sandbox" ]; then
+    chmod 4755 "$APP_DIR/app/chrome-sandbox"
+    say "✅ Set chrome-sandbox permissions to 4755."
+  fi
+
+  echo "$OPENBOT_VERSION" > "$VERSION_FILE"
+  say "✅ OpenBot $OPENBOT_VERSION extracted to $APP_DIR/app."
+fi
+
+# Try to install a nice icon from the AppImage if one is bundled.
+if [ -d "$APP_DIR/app" ]; then
+  for candidate in "$APP_DIR/app/.DirIcon" "$APP_DIR/app/openbot.png" "$APP_DIR/app/OpenBot.png"; do
+    if [ -f "$candidate" ]; then
+      mkdir -p /usr/share/pixmaps
+      cp "$candidate" /usr/share/pixmaps/openbot.png
+      chmod 0644 /usr/share/pixmaps/openbot.png
+      say "✅ Installed icon from bundled $candidate."
+      break
+    fi
+  done
+fi
+
+# Ensure system .desktop is registered.
+mkdir -p /usr/share/applications
+cat > /usr/share/applications/openbot.desktop <<EOF
+[Desktop Entry]
+Name=OpenBot
+GenericName=AI Coding Agent
+Exec=/usr/bin/openbot
+Icon=/usr/share/pixmaps/openbot.png
+Type=Application
+Categories=Development;
+Terminal=false
+EOF
+chmod 0644 /usr/share/applications/openbot.desktop
+
+# Copy .desktop into the user's applications dir so openbox menus see it.
+USER_APPS="$USER_HOME/.local/share/applications"
+mkdir -p "$USER_APPS"
+cp /usr/share/applications/openbot.desktop "$USER_APPS/openbot.desktop"
+chown -R "$USER_UID:$USER_GID" "$USER_HOME/.local" 2>/dev/null || true
+
+say "✅ OpenBot setup finished."
+exit 0

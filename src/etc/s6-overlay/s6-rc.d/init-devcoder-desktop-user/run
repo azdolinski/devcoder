@@ -1,0 +1,94 @@
+#!/usr/bin/with-contenv bash
+# shellcheck shell=bash
+# Creates the dedicated RDP/desktop login account.
+# Always runs (not gated by LINRDP_INSTALL/OPENBOT_INSTALL): OPENBOT_INSTALL=true
+# without LINRDP_INSTALL still needs the account, and codium/openbot/autostart
+# run as this user. Idempotent.
+source /etc/s6-overlay/s6-rc.d/echo_module.sh
+set_module_name "init-devcoder-desktop-user"
+
+say "▶️  Start desktop user setup"
+
+DESKTOP_USER="${DESKTOP_USER:-user}"
+PUID="${PUID:-911}"
+PGID="${PGID:-911}"
+HOME_DIR="/config"
+
+if [ "$DESKTOP_USER" = "abc" ]; then
+  say "❌ DESKTOP_USER=abc is forbidden — abc is the internal container user and must never be an RDP login. Skipping."
+  exit 0
+fi
+
+if [ "$DESKTOP_USER" = "root" ]; then
+  say "❌ DESKTOP_USER=root is forbidden — refusing a root RDP login. Skipping."
+  exit 0
+fi
+
+# --- create account if missing ---
+if id "$DESKTOP_USER" >/dev/null 2>&1; then
+  say "◾ Account '$DESKTOP_USER' already exists, skipping useradd."
+else
+  # Group: use PGID if a group with that gid exists, else create one named after the user.
+  if getent group "$PGID" >/dev/null 2>&1; then
+    GROUP_ARG="$PGID"
+  elif ! getent group "$DESKTOP_USER" >/dev/null 2>&1; then
+    groupadd -g "$PGID" "$DESKTOP_USER" 2>/dev/null || groupadd "$DESKTOP_USER"
+    GROUP_ARG="$DESKTOP_USER"
+  else
+    GROUP_ARG="$DESKTOP_USER"
+  fi
+
+  # UID: PUID when free, otherwise auto-assigned. Note: abc already owns PUID in
+  # linuxserver baseimages (init-adduser), so PUID is normally taken and the uid
+  # is auto-assigned — that is fine, the login is by name.
+  if getent passwd "$PUID" >/dev/null 2>&1; then
+    say "◾ UID $PUID is taken (normally by abc) — auto-assigning uid for '$DESKTOP_USER'."
+    UID_ARGS=()
+  else
+    UID_ARGS=(-u "$PUID")
+  fi
+
+  mkdir -p "$HOME_DIR"
+  useradd "${UID_ARGS[@]}" -g "$GROUP_ARG" -s /bin/bash -d "$HOME_DIR" -M "$DESKTOP_USER" || {
+    say "❌ useradd failed for '$DESKTOP_USER'."
+    exit 1
+  }
+  # Make sure the user is also in the PGID group for shared /config access.
+  if getent group "$PGID" >/dev/null 2>&1; then
+    usermod -aG "$PGID" "$DESKTOP_USER" 2>/dev/null || true
+  fi
+  say "✅ Created account '$DESKTOP_USER' (home $HOME_DIR)."
+fi
+
+# --- password ---
+DESKTOP_PW="${DESKTOP_PASSWORD:-${PASSWORD:-}}"
+if [ -n "$DESKTOP_PW" ]; then
+  echo_legacy "$DESKTOP_USER:$DESKTOP_PW" | chpasswd
+  say "✅ Password set for '$DESKTOP_USER'."
+else
+  # RDP login is impossible without a password (PAM); generate a random one.
+  RANDOM_PW=$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 20)
+  echo_legacy "$DESKTOP_USER:$RANDOM_PW" | chpasswd
+  say "⚠️  WARNING: no DESKTOP_PASSWORD/PASSWORD set — generated a RANDOM password for '$DESKTOP_USER'."
+  say "⚠️  WARNING: RDP login will NOT be possible until you set DESKTOP_PASSWORD (or PASSWORD) and recreate the container."
+fi
+
+# --- /config must be writable by the desktop user ---
+# /config is the shared volume root: ownership goes to the desktop user (it is the
+# human login) and the PGID group keeps group access for abc's services.
+USER_UID=$(id -u "$DESKTOP_USER")
+DIR_OWNER=$(stat -c '%u' "$HOME_DIR" 2>/dev/null || echo "-1")
+if [ "$DIR_OWNER" != "$USER_UID" ]; then
+  chown "$USER_UID":"$PGID" "$HOME_DIR" 2>/dev/null \
+    && say "✅ Ownership of $HOME_DIR set to $DESKTOP_USER:$PGID (non-recursive)." \
+    || say "⚠️  warn: could not chown $HOME_DIR (continuing)"
+fi
+# Group-write + setgid so both the desktop user and abc (same PGID group) can write.
+chmod 2775 "$HOME_DIR" 2>/dev/null || true
+
+# Desktop config dirs the user will need on first login.
+mkdir -p "$HOME_DIR/.config/openbox" "$HOME_DIR/.config/tint2" "$HOME_DIR/.local/share/applications"
+chown -R "$USER_UID":"$PGID" "$HOME_DIR/.config" "$HOME_DIR/.local" 2>/dev/null || true
+
+say "✅ Desktop user setup finished."
+exit 0

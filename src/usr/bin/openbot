@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# OpenBot launcher — devcoder v0.9.0
+#
+# Extract-mode (default): the AppImage was unpacked into /opt/OpenBot/app and is
+# run through its AppRun entry point. This is the default because it does not
+# need /dev/fuse or privileged mode.
+#
+# AppImage-mode (opt-in): set OPENBOT_MODE=appimage to run the original
+# AppImage directly. This needs fuse3, /dev/fuse and typically --privileged.
+# If the AppImage cannot mount, this script falls back to the extracted copy.
+
+set -e
+
+if [ -z "${DISPLAY:-}" ]; then
+  # When launched from a menu/shortcut with no DISPLAY, try to attach to the
+  # active X session that belongs to DESKTOP_USER. This only matters for local
+  # ad-hoc launches, not for the openbox autostart path.
+  DESKTOP_USER="${DESKTOP_USER:-user}"
+  ACTIVE_DISPLAY=$(ps -eo user,args 2>/dev/null | awk -v u="$DESKTOP_USER" '$1==u && /openbox-session/ { for(i=2;i<=NF;i++) if($i ~ /^DISPLAY=/) print $i; exit }' | head -1 | cut -d= -f2)
+  export DISPLAY="${ACTIVE_DISPLAY:-:0}"
+fi
+
+APP_DIR="/opt/OpenBot/app"
+APP_IMAGE="/opt/OpenBot/OpenBot.AppImage"
+
+case "${OPENBOT_MODE:-extract}" in
+  appimage)
+    if [ -x "$APP_IMAGE" ]; then
+      exec "$APP_IMAGE" "$@"
+    fi
+    echo "openbot: OPENBOT_MODE=appimage but $APP_IMAGE not executable (fuse3/privileged missing?) — falling back to $APP_DIR" >&2
+    ;;
+esac
+
+if [ -x "$APP_DIR/AppRun" ]; then
+  exec "$APP_DIR/AppRun" "$@"
+elif [ -f "$APP_DIR/openbot" ] || [ -f "$APP_DIR/OpenBot" ]; then
+  for bin in "$APP_DIR/OpenBot" "$APP_DIR/openbot"; do
+    [ -x "$bin" ] && exec "$bin" "$@"
+  done
+fi
+
+echo "openbot: no runnable OpenBot binary found in $APP_DIR" >&2
+exit 1
