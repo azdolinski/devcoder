@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.1] - 2026-12-12
+
+### Fixed 🐛
+- 🐳 **Docker build**: the post-install `sed` on `/usr/share/applications/codium.desktop` failed the v0.9.0 image build (exit 2), because VSCodium 1.143.17232 no longer ships that file — the .deb installs `com.visualstudio.CodeOSS.desktop` and `com.visualstudio.CodeOSS.UrlHandler.desktop` instead
+  - The desktop-entry `Exec` patch (`/usr/share/codium/codium` → `/usr/bin/codium`) now guards on file existence and covers all three candidate `.desktop` names
+
+---
+
 ## [0.9.0] - 2026-12-12
 
 ### Added 🆕
