@@ -107,7 +107,13 @@ RUN chmod +x /usr/bin/codium && \
     chmod +x /usr/bin/openbot && \
     mkdir -p /opt/google/chrome /etc/xdg/openbox /usr/share/pixmaps && \
     ln -s /usr/bin/chromium /opt/google/chrome/chrome && \
-    /usr/bin/sed -i 's|Exec=/usr/share/codium/codium|Exec=/usr/bin/codium|g' /usr/share/applications/codium.desktop && \
+    for f in /usr/share/applications/codium.desktop \
+             /usr/share/applications/com.visualstudio.CodeOSS.desktop \
+             /usr/share/applications/com.visualstudio.CodeOSS.UrlHandler.desktop; do \
+      if [ -f "$f" ]; then \
+        /usr/bin/sed -i 's|Exec=/usr/share/codium/codium|Exec=/usr/bin/codium|g' "$f"; \
+      fi; \
+    done && \
     cp /defaults/autostart /etc/xdg/openbox/autostart && \
     find /etc/s6-overlay/s6-rc.d/ -name "run" -type f -exec chmod +x {} \; && \
     find /etc/s6-overlay/s6-rc.d/ -name "finish" -type f -exec chmod +x {} \;
