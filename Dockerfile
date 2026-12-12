@@ -49,7 +49,7 @@ RUN set -eux; \
       python-is-python3 \
       python3-pip \
       gdb \
-      # libpulse0: runtime dep of the VSCodium .deb; libxkbfile1: codium .deb dep
+      # libpulse0: linrdp .deb runtime dep; libxkbfile1: codium .deb dep
       libpulse0 \
       libxkbfile1 \
       scite; \
