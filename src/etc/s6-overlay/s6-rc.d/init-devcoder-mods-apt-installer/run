@@ -71,7 +71,7 @@ listen_for_devcoder_apt_files() {
 
 listen_for_devcoder_apt_files &
 
-if [[ -n "${APT_PACKAGES:-}" ]]; then
-    IFS=' ' read -ra ENV_PACKAGES <<< "$(normalize_packages "${APT_PACKAGES}")"
-    install_apt_packages "APT_PACKAGES" "${ENV_PACKAGES[@]}"
+if [[ -n "${INSTALL_APT_PACKAGES:-}" ]]; then
+    IFS=' ' read -ra ENV_PACKAGES <<< "$(normalize_packages "${INSTALL_APT_PACKAGES}")"
+    install_apt_packages "INSTALL_APT_PACKAGES" "${ENV_PACKAGES[@]}"
 fi

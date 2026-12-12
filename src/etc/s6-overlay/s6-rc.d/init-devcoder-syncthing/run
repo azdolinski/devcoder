@@ -53,7 +53,7 @@ if [ ! -f /etc/apt/keyrings/syncthing-archive-keyring.gpg ]; then
 fi
 
 if [ ! -f /etc/apt/sources.list.d/syncthing.list ]; then
-    echo_legacy "deb [signed-by=/etc/apt/keyrings/syncthing-archive-keyring.gpg] https://apt.syncthing.net/ syncthing stable" > /etc/apt/sources.list.d/syncthing.list
+    echo_legacy "deb [signed-by=/etc/apt/keyrings/syncthing-archive-keyring.gpg] https://apt.syncthing.net/ syncthing stable-v2" > /etc/apt/sources.list.d/syncthing.list
 fi
 
 say "Requesting Syncthing package installation..."

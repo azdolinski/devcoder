@@ -3,14 +3,19 @@
 source /etc/s6-overlay/s6-rc.d/echo_module.sh
 set_module_name "init-devcoder-nodejs"
 
-
-
 say "▶️  Start nodejs installer"
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 ENV_INSTALL_NPM_PACKAGES=""
 FILE_INSTALL_NPM_PACKAGES=""
 INSTALL_NPM_PACKAGES_TO_INSTALL=""
+
+# Pinned Node v24.24.0 tarballs — sha256 verified against
+# https://nodejs.org/dist/v24.24.0/SHASUMS256.txt (see .plans/v0.9.0-prep-facts.md §4).
+# NodeSource does NOT support Debian 13 trixie, so the apt repo blocks are gone.
+NODE_VERSION="v24.24.0"
+NODE_SHA256_X64="dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937"
+NODE_SHA256_ARM64="b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8"
 
 run_as_root() {
   if [ "$(id -u)" = "0" ]; then
@@ -29,69 +34,71 @@ run_as_root() {
 }
 
 install_nodejs_dev_environment() {
-  say "**** installing nodejs dev environment ****"
-  NODEJS_MOD_VERSION=${NODEJS_MOD_VERSION:-24}
+  say "**** installing nodejs ${NODE_VERSION} (official tarball) ****"
 
-  # Clean up old NodeSource repository and keyring files
+  # Clean up old NodeSource/yarn apt leftovers from earlier image versions.
   run_as_root rm -f /etc/apt/sources.list.d/nodesource.list
+  run_as_root rm -f /etc/apt/sources.list.d/yarn.list
   run_as_root rm -f /usr/share/keyrings/nodesource.gpg
   run_as_root rm -f /usr/share/keyrings/nodesource-repo.gpg
   run_as_root rm -f /etc/apt/trusted.gpg.d/nodesource.gpg
+  run_as_root rm -f /usr/share/keyrings/yarnsource.gpg
 
-  # Ensure keyrings directory exists
-  run_as_root mkdir -p /usr/share/keyrings
+  local machine arch tarball sha
+  machine=$(uname -m)
+  case "$machine" in
+    x86_64)  arch="x64";   sha="$NODE_SHA256_X64" ;;
+    aarch64) arch="arm64"; sha="$NODE_SHA256_ARM64" ;;
+    *)
+      say "❌ Unsupported architecture for pinned Node tarball: $machine"
+      return 1
+      ;;
+  esac
 
-  # Download and import the NodeSource signing key using official method
-  run_as_root bash -c "curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /usr/share/keyrings/nodesource.gpg"
-  run_as_root chmod 644 /usr/share/keyrings/nodesource.gpg
-
-  # Validate architecture
-  arch=$(dpkg --print-architecture)
-  if [ "$arch" != "amd64" ] && [ "$arch" != "arm64" ]; then
-    say "⚠️  Unsupported architecture: $arch. Only amd64, arm64 are supported by NodeSource."
-  fi
-
-  # Add repository using official format
-  run_as_root bash -c "echo 'deb [arch=$arch signed-by=/usr/share/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODEJS_MOD_VERSION}.x nodistro main' > /etc/apt/sources.list.d/nodesource.list"
-
-  # Set up APT preferences for proper package priority (from official script)
-  run_as_root mkdir -p /etc/apt/preferences.d
-  run_as_root bash -c "cat > /etc/apt/preferences.d/nodejs <<'EOF'
-Package: nodejs
-Pin: origin deb.nodesource.com
-Pin-Priority: 600
-EOF"
-
-  # Add Yarn repository
-  if [[ ! -f "/etc/apt/sources.list.d/yarn.list" ]]; then
-    run_as_root bash -c "curl -fsSL https://dl.yarnpkg.com/debian/pubkey.gpg | gpg --dearmor | tee /usr/share/keyrings/yarnsource.gpg >/dev/null"
-    run_as_root bash -c "echo 'deb [signed-by=/usr/share/keyrings/yarnsource.gpg] https://dl.yarnpkg.com/debian/ stable main' > /etc/apt/sources.list.d/yarn.list"
-  fi
-
-  say "**** Adding nodejs and yarn to package install list ****"
-  cat <<'EOF' >> /devcoder-apt-nodejs.txt
-nodejs
-yarn
-EOF
-}
-
-wait_for_npm_installer() {
-  local waited=0
-  while ! command -v npm >/dev/null 2>&1; do
-    if (( waited >= 60 )); then
-      say "⚠️  npm not available after 60 seconds."
+  # Idempotency: correct version already installed → nothing to do.
+  if command -v node >/dev/null 2>&1 && [ "$(node --version 2>/dev/null)" = "$NODE_VERSION" ]; then
+    say "◾ node ${NODE_VERSION} already installed, skipping tarball."
+  else
+    tarball="node-${NODE_VERSION}-linux-${arch}.tar.gz"
+    local tmpdir
+    tmpdir=$(mktemp -d)
+    say "Downloading https://nodejs.org/dist/${NODE_VERSION}/${tarball}"
+    if ! curl -fsSLo "${tmpdir}/${tarball}" "https://nodejs.org/dist/${NODE_VERSION}/${tarball}"; then
+      say "❌ Node tarball download failed."
+      rm -rf "$tmpdir"
       return 1
     fi
-    sleep 1
-    ((waited++))
-  done
+    if ! (cd "$tmpdir" && echo "${sha}  ${tarball}" | sha256sum -c -); then
+      say "❌ Node tarball sha256 mismatch — aborting install."
+      rm -rf "$tmpdir"
+      return 1
+    fi
+    say "✅ sha256 verified."
+    # Same layout the NodeSource package provided: binaries on PATH system-wide.
+    # Official tarballs are self-contained trees — extracted into /usr/local with
+    # --strip-components=1 they land in /usr/local/{bin,lib,include,share}.
+    run_as_root tar -xzf "${tmpdir}/${tarball}" -C /usr/local --strip-components=1
+    rm -rf "$tmpdir"
+    say "✅ node ${NODE_VERSION} installed into /usr/local."
+  fi
+
+  # yarn v1 via npm — replaces the removed yarn apt repository.
+  if command -v yarn >/dev/null 2>&1; then
+    say "◾ yarn already installed, skipping."
+  else
+    say "Installing yarn via 'npm install -g yarn@1'…"
+    run_as_root npm install -g yarn@1 \
+      && say "✅ yarn installed." \
+      || say "⚠️  warn: yarn install failed (continuing)"
+  fi
 }
 
 install_nvm() {
   local target_home=$1
   local nvm_dir="$target_home/.nvm"
   say "**** installing nvm ****"
-  run_as_user bash -c "export HOME='$target_home'; export NVM_DIR='$nvm_dir'; if [ ! -s '$nvm_dir/nvm.sh' ]; then curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/master/install.sh | bash; echo '**** loading nvm ****'; source '$nvm_dir/nvm.sh'; echo '**** installing the latest release ****'; nvm install node; else echo '**** nvm already installed, skipping ****'; fi"
+  # nvm pinned to v0.42.0 (verified install.sh exists).
+  run_as_user bash -c "export HOME='$target_home'; export NVM_DIR='$nvm_dir'; if [ ! -s '$nvm_dir/nvm.sh' ]; then curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.42.0/install.sh | bash; echo '**** loading nvm ****'; source '$nvm_dir/nvm.sh'; echo '**** installing the latest release ****'; nvm install node; else echo '**** nvm already installed, skipping ****'; fi"
 }
 
 run_as_user() {
@@ -139,17 +146,30 @@ if [ -f "$NPM_CONFIG_FILE" ]; then
   INSTALL_NPM_PACKAGES_TO_INSTALL="$INSTALL_NPM_PACKAGES_TO_INSTALL $FILE_INSTALL_NPM_PACKAGES"
 fi
 
-if [ -z "$INSTALL_NPM_PACKAGES_TO_INSTALL" ]; then
-  say "◾ No INSTALL_NPM_PACKAGES configured; skipping."
+# Normalize and filter early — the decision below depends on what ACTUALLY remains.
+INSTALL_NPM_PACKAGES_TO_INSTALL=$(printf "%s" "$INSTALL_NPM_PACKAGES_TO_INSTALL" | tr ',\n\r\t' '    ' | xargs || true)
+# Filter out openclaw - it is installed via init-devcoder-openclaw instead.
+if [ -n "$INSTALL_NPM_PACKAGES_TO_INSTALL" ]; then
+  INSTALL_NPM_PACKAGES_TO_INSTALL=$(echo "$INSTALL_NPM_PACKAGES_TO_INSTALL" | tr ' ' '\n' | grep -v '^openclaw' | grep -v '^openclaw@' | tr '\n' ' ' | xargs || true)
+fi
+
+INSTALL_OPENCLAW="${INSTALL_OPENCLAW:-false}"
+
+# Fixed in v0.9.0: Node must also install when INSTALL_OPENCLAW=true even with an
+# empty npm package list — openclaw needs Node/npm to install at all.
+if [ -z "$INSTALL_NPM_PACKAGES_TO_INSTALL" ] && [ "$INSTALL_OPENCLAW" != "true" ]; then
+  say "◾ No INSTALL_NPM_PACKAGES configured and INSTALL_OPENCLAW not true; skipping."
   exit 0
 fi
 
-install_nodejs_dev_environment
-wait_for_npm_installer || exit 0
+install_nodejs_dev_environment || {
+  say "❌ Node installation failed; skipping npm installs."
+  exit 0
+}
+
 install_nvm "$TARGET_HOME"
 
-INSTALL_NPM_PACKAGES_TO_INSTALL=$(printf "%s" "$INSTALL_NPM_PACKAGES_TO_INSTALL" | tr ',\n\r\t' '    ' | xargs)
-say "📦 Installing npm packages: $INSTALL_NPM_PACKAGES_TO_INSTALL"
+say "📦 Target npm package list: ${INSTALL_NPM_PACKAGES_TO_INSTALL:-<none>}"
 
 run_as_root chown -R "$TARGET_UID:$TARGET_GID" "$TARGET_HOME/.nvm" "$TARGET_HOME/.npm" 2>/dev/null || \
   say "⚠️  warn: unable to chown $TARGET_HOME/.nvm or $TARGET_HOME/.npm (continuing)" >&2
@@ -174,20 +194,15 @@ if ! command -v npm >/dev/null 2>&1; then
 fi
 
 if [ -n "$NVM_DIR" ] && [ -d "$NVM_DIR/versions/node" ]; then
-  NODE_VERSION=$(basename "$(find "$NVM_DIR/versions/node" -maxdepth 1 -type d ! -name node | head -1)" 2>/dev/null || echo "")
-  if [ -n "$NODE_VERSION" ]; then
-    export NPM_CONFIG_PREFIX="$NVM_DIR/versions/node/$NODE_VERSION"
+  NODE_VERSION_INSTALLED=$(basename "$(find "$NVM_DIR/versions/node" -maxdepth 1 -type d ! -name node | head -1)" 2>/dev/null || echo "")
+  if [ -n "$NODE_VERSION_INSTALLED" ]; then
+    export NPM_CONFIG_PREFIX="$NVM_DIR/versions/node/$NODE_VERSION_INSTALLED"
   fi
 fi
 
-
-# Filter out openclaw - it should be installed via init-devcoder-openclaw instead
-if [ -n "$INSTALL_NPM_PACKAGES_TO_INSTALL" ]; then
-  INSTALL_NPM_PACKAGES_TO_INSTALL=$(echo "$INSTALL_NPM_PACKAGES_TO_INSTALL" | tr ' ' '\n' | grep -v '^openclaw' | grep -v '^openclaw@' | tr '\n' ' ' | xargs)
-  if [ -z "$INSTALL_NPM_PACKAGES_TO_INSTALL" ]; then
-    say "◾ No NPM packages to install (openclaw filtered out, use INSTALL_OPENCLAW=true)."
-    exit 0
-  fi
+if [ -z "$INSTALL_NPM_PACKAGES_TO_INSTALL" ]; then
+  say "◾ Node is ready; no extra npm packages requested (INSTALL_OPENCLAW handled by init-devcoder-openclaw)."
+  exit 0
 fi
 
 say "📦 Installing npm packages: $INSTALL_NPM_PACKAGES_TO_INSTALL"
