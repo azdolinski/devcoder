@@ -1,0 +1,54 @@
+#!/usr/bin/with-contenv bash
+# shellcheck shell=bash
+# Registers appimage-helper as the default handler for AppImage files so that a
+# double-click in Thunar extracts + installs the app instead of trying to mount
+# it through FUSE (devcoder runs without /dev/fuse and without privileged).
+# The system-wide default ships in /etc/xdg/mimeapps.list; this oneshot only
+# makes sure the desktop user's own mimeapps.list does not leave AppImages
+# without a default (a user-level default overrides the system one). Always
+# runs, idempotent, no-op when everything is already registered.
+source /etc/s6-overlay/s6-rc.d/echo_module.sh
+set_module_name "init-devcoder-appimage"
+
+say "▶️  Start AppImage handler registration"
+
+DESKTOP_USER="${DESKTOP_USER:-user}"
+HOME_DIR="/config"
+
+if [[ "$DESKTOP_USER" = "root" || "$DESKTOP_USER" = "abc" ]]; then
+  say "❌ DESKTOP_USER='$DESKTOP_USER' is not a desktop login — skipping."
+  exit 0
+fi
+
+if ! id "$DESKTOP_USER" >/dev/null 2>&1; then
+  say "❌ Desktop user '$DESKTOP_USER' does not exist — skipping."
+  exit 0
+fi
+
+USER_UID=$(id -u "$DESKTOP_USER")
+USER_GID=$(id -g "$DESKTOP_USER")
+USER_HOME=$(getent passwd "$DESKTOP_USER" | cut -d: -f6)
+[[ -n "$USER_HOME" ]] || USER_HOME="$HOME_DIR"
+
+# Where appimage-helper installs apps must be writable by the desktop user.
+mkdir -p "$USER_HOME/Applications" "$USER_HOME/.local/share/applications" 2>/dev/null || true
+chown -R "$USER_UID:$USER_GID" "$USER_HOME/Applications" "$USER_HOME/.local" 2>/dev/null || true
+
+# Run the registration as the desktop user so the default lands in the user's
+# own mimeapps.list (same pattern as init-devcoder-homebrew).
+run_as_user() {
+  if command -v s6-setuidgid >/dev/null 2>&1; then
+    s6-setuidgid "$DESKTOP_USER" env HOME="$USER_HOME" "$@"
+    return
+  fi
+  su -s /bin/bash "$DESKTOP_USER" -c "$(printf '%q ' "env" "HOME=$USER_HOME" "$@")"
+}
+
+run_as_user /usr/bin/appimage-helper init
+rc=$?
+if [ "$rc" -eq 0 ]; then
+  say "✅ AppImage handler registered for '$DESKTOP_USER'."
+else
+  say "⚠️  appimage-helper init returned $rc — Thunar may still ask 'Open with' for AppImages."
+fi
+exit 0

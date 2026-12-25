@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added 🆕
+- 📦 **AppImage double-click install without FUSE** (`appimage-helper`, on by default for every user)
+  - `.AppImage` files are registered with `appimage-installer.desktop` (`/etc/xdg/mimeapps.list`, user default filled in by the new `init-devcoder-appimage` oneshot)
+  - Double-click in Thunar extracts the AppImage once to `~/Applications/<id>/`, writes a menu entry with icon to `~/.local/share/applications/` and launches it; re-running an unchanged file launches the installed copy, a changed file is updated in place
+  - CLI: `appimage-helper install|run|list|uninstall`
+  - New packages: `zenity` (progress/error dialogs), `squashfs-tools` (extraction fallback)
+
+### Fixed 🐛
+- 🖥️ **Openbox menu**: the "File Manager" entry launched `/usr/bin/caja`, which is not in the image — now launches `/usr/bin/thunar`
+
+---
+
 ## [0.9.1] - 2026-12-12
 
 ### Fixed 🐛

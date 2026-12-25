@@ -15,6 +15,7 @@ A containerized development desktop based on [lscr.io/linuxserver/baseimage-debi
 | VSCodium | desktop IDE |
 | linrdp | RDP greeter and TLS listener |
 | OpenBot | optional AI coding agent (opt-in) |
+| appimage-helper | FUSE-less AppImage install: double-click in Thunar extracts to `~/Applications/` and adds a menu entry |
 
 ## Quick Start
 
@@ -46,6 +47,31 @@ Set `OPENBOT_INSTALL=true` to install [OpenBot](https://github.com/nightly-labs/
 - `OPENBOT_VERSION` defaults to `v0.88.0`.
 
 > OpenBot is released under the **PolyForm Noncommercial 1.0.0** license. Enabling `OPENBOT_INSTALL=true` means you accept that third-party license.
+
+## AppImages (double-click install, no FUSE)
+
+Enabled by default for every user — nothing to configure. Devcoder runs without `/dev/fuse` and without `--privileged`, so the AppImage runtime cannot mount its squashfs. Instead, `.AppImage` files are registered (`application/vnd.appimage`) with `appimage-helper`, which takes the same extract route as OpenBot:
+
+1. **Double-click** an `.AppImage` in Thunar (downloaded files work as they are — no `chmod +x`, no "Open with" dialog).
+2. The AppImage is **extracted once** to `~/Applications/<id>/` (`/config` volume, survives container recreation) behind a progress dialog.
+3. A **menu entry with icon** is created in `~/.local/share/applications/<id>.desktop` — name, comment and categories come from the `.desktop` bundled in the AppImage. It shows up in rofi (*Search*) and in launchers.
+4. The app is **launched immediately**. Double-clicking the same file again launches the installed copy instantly (no re-extraction); a changed file (new version) is re-extracted in place.
+
+The `.AppImage` file itself is not needed after installation and can be deleted. Installed apps live in `~/Applications/`, so `rm -rf` of that directory plus the matching `.desktop` file is a complete uninstall — or use the CLI:
+
+```bash
+appimage-helper install  FILE.AppImage   # extract + menu entry + launch (what the double-click runs)
+appimage-helper run      FILE.AppImage   # run once from a cache, nothing installed
+appimage-helper list                     # installed apps
+appimage-helper uninstall <id>
+```
+
+Notes:
+
+- `Terminal=true` apps (CLI tools) keep that flag from their bundled `.desktop`; everything else runs detached with `Terminal=false`.
+- Electron/Chromium-based AppImages: a non-setuid `chrome-sandbox` is removed at install time so the renderer uses the user-namespace sandbox instead. Verified inside the devcoder container with MarkText 0.17.1 (`seccomp:unconfined` is what makes this work — no `--no-sandbox` needed).
+- A user-level `~/.config/mimeapps.list` default for `application/vnd.appimage` set *before* this feature keeps precedence; `init-devcoder-appimage` only fills in a missing default at boot.
+- Files that carry the executable bit are the one case the handler cannot intercept: Thunar executes them directly and the AppImage runtime fails without FUSE. Downloads never have that bit and the helper removes it again after every install/update, so this only happens after a manual `chmod +x` — run `chmod -x FILE.AppImage` and double-click once more.
 
 ## Environment Variables
 
