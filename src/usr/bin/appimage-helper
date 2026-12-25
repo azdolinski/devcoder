@@ -1,0 +1,590 @@
+#!/usr/bin/env bash
+# appimage-helper - FUSE-less AppImage support for devcoder.
+#
+# Double-clicking an .AppImage in Thunar normally does nothing useful in this
+# container: the AppImage runtime wants to mount its squashfs through FUSE
+# (/dev/fuse + privileged), which devcoder deliberately does not have. This
+# helper takes the "extract" route instead (same as the bundled OpenBot
+# installer) and is wired as the default handler for application/vnd.appimage:
+#
+#   install   extract once -> ~/Applications/<id>/, add a .desktop to the
+#             application menu (rofi "Search"), launch. Running it again on an
+#             unchanged file just launches the installed copy.
+#   run       extract into the cache and launch; nothing is installed.
+#   list      show installed AppImages.
+#   uninstall remove an installed AppImage and its menu entry.
+#   init      register the handler as the user's default for AppImages
+#             (init-devcoder-appimage runs it as the desktop user at boot).
+#
+# Usage: appimage-helper <install|run|list|uninstall|init> [options] [FILE...]
+#   --no-launch      install/run: do not start the app afterwards
+#   --quiet          no zenity dialogs (also implied when $DISPLAY is empty)
+#   --id ID          install: force the install id / directory name
+#   --version TAG    install: version to record (default: X-AppImage-Version of
+#                    the bundled .desktop); shown by `list`, read by callers
+#                    such as init-devcoder-openbot
+#
+# Environment:
+#   APPIMAGE_HELPER_APPS_DIR    install root (default: $HOME/Applications)
+#   APPIMAGE_HELPER_CACHE_DIR   cache + log dir (default: $XDG_CACHE_HOME/appimage-helper)
+#   APPIMAGE_HELPER_NO_GUI=1    same as --quiet
+
+PROG="appimage-helper"
+VERSION="1.0.0"
+DESKTOP_ID="appimage-installer.desktop"
+APPIMAGE_MIMES=(
+  application/vnd.appimage
+  application/x-iso9660-appimage
+  application/x-appimage
+)
+
+QUIET="${APPIMAGE_HELPER_NO_GUI:-}"
+NO_LAUNCH=0
+FORCE_ID=""
+VERSION_TAG=""
+LOG_FILE=""
+
+say() { printf '[%s] %s\n' "$PROG" "$*" >&2; }
+
+log() {
+  [[ -n "$LOG_FILE" ]] || return 0
+  mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || return 0
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG_FILE" 2>/dev/null || true
+}
+
+# GUI helpers (zenity; Thunar launches the handler inside the desktop session).
+gui_enabled() {
+  [[ -z "$QUIET" && -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && command -v zenity >/dev/null 2>&1
+}
+
+gui_error() {
+  log "ERROR: $1"
+  if gui_enabled; then
+    zenity --error --title="AppImage" --text="$1" --width 400 >/dev/null 2>&1 || true
+  fi
+  say "❌ $1"
+}
+
+gui_info() {
+  log "INFO: $1"
+  if gui_enabled; then
+    zenity --info --timeout=8 --title="AppImage" --text="$1" --width 400 >/dev/null 2>&1 || true
+  fi
+  say "$1"
+}
+
+# die: the +x bit goes back BEFORE the error dialog (the dialog blocks until the
+# user clicks OK, and a file that is still executable would be run directly by
+# Thunar on the next double-click).
+die() { restore_exec_bit; gui_error "$1"; exit 1; }
+
+# run_with_progress TITLE TEXT CMD...
+# Runs CMD as a direct child behind a pulsating progress dialog. Closing the
+# dialog cancels CMD (return code 2). Without a GUI it just runs CMD.
+run_with_progress() {
+  local title="$1" text="$2"
+  shift 2
+  if ! gui_enabled; then
+    "$@"
+    return $?
+  fi
+  # zenity 4 has no --no-percentage option (it exits at once with rc 1, which
+  # looks like "Cancel"); stdin is /dev/null on purpose and --auto-close is NOT
+  # used (it would close the dialog immediately on the EOF that Thunar/gio pass).
+  "$@" &
+  local cmd_pid=$!
+  zenity --progress --pulsate \
+    --title="$title" --text="$text" --width 400 --height 110 >/dev/null 2>&1 </dev/null &
+  local zen_pid=$!
+  local cancelled=0 rc=0
+  while kill -0 "$cmd_pid" 2>/dev/null; do
+    if ! kill -0 "$zen_pid" 2>/dev/null; then
+      wait "$zen_pid" 2>/dev/null
+      local zrc=$?
+      # rc 1 = the user closed the dialog -> cancel. Anything else means zenity
+      # itself failed (e.g. display gone): keep waiting for the command.
+      [[ $zrc -eq 1 ]] && cancelled=1
+      break
+    fi
+    sleep 0.2
+  done
+  if [[ $cancelled -eq 1 ]]; then
+    pkill -P "$cmd_pid" 2>/dev/null   # the AppImage runtime / unsquashfs
+    kill "$cmd_pid" 2>/dev/null
+    wait "$cmd_pid" 2>/dev/null
+  else
+    wait "$cmd_pid"
+    rc=$?
+  fi
+  kill "$zen_pid" 2>/dev/null
+  wait "$zen_pid" 2>/dev/null
+  [[ $cancelled -eq 1 ]] && return 2
+  return "$rc"
+}
+
+# ---------------------------------------------------------------- detection --
+
+# appimage_type FILE -> prints "1" (ISO9660), "2" (squashfs/ELF) or nothing.
+appimage_type() {
+  local f="$1" elf ai iso
+  elf="$(dd if="$f" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+  [[ "$elf" == "7f454c46" ]] || return 0
+  ai="$(dd if="$f" bs=1 skip=8 count=2 2>/dev/null)"
+  if [[ "$ai" == "AI" ]]; then
+    echo 2
+    return 0
+  fi
+  iso="$(dd if="$f" bs=1 skip=32769 count=5 2>/dev/null)"
+  if [[ "$iso" == "CD001" ]]; then
+    echo 1
+  fi
+}
+
+# --------------------------------------------------------------- extraction --
+
+# extract_appimage FILE DEST_DIR
+# Extracts FILE into DEST_DIR/squashfs-root without FUSE. The AppImage runtime
+# must be executable to run --appimage-extract, so the file gets +x when the
+# filesystem allows it; otherwise a temporary copy is used. Falls back to
+# unsquashfs at the embedded squashfs offset if the runtime cannot run.
+extract_appimage() {
+  local file="$1" dest="$2" tmp work copy off rc type
+  mkdir -p "$dest"
+  # scratch dir lives inside DEST so the caller's cleanup on failure/cancel
+  # removes it too, and the final move is a same-filesystem rename
+  tmp="$(mktemp -d "$dest/.tmp.XXXXXX")" || return 1
+  work="$tmp"
+
+  if [[ ! -x "$file" ]]; then
+    if chmod +x "$file" 2>/dev/null; then
+      EXEC_BIT_FILE="$file"        # restored (-x) by the EXIT trap
+    else
+      # read-only location (e.g. NTFS bind mount): work on a copy
+      copy="$tmp/$(basename "$file")"
+      cp -- "$file" "$copy" || { rm -rf "$tmp"; return 1; }
+      chmod +x "$copy" 2>/dev/null || true
+      file="$copy"
+    fi
+  fi
+  [[ -x "$file" ]] || { rm -rf "$tmp"; return 1; }
+
+  rc=1
+  type="$(appimage_type "$file")"
+  if [[ -n "$type" ]]; then
+    (cd "$work" && "$file" --appimage-extract >/dev/null 2>&1) || true
+    if [[ -e "$work/squashfs-root/AppRun" ]]; then
+      rc=0
+    else
+      rm -rf "$work/squashfs-root"
+    fi
+  fi
+
+  if [[ $rc -ne 0 ]] && command -v unsquashfs >/dev/null 2>&1; then
+    off="$(grep -abo 'hsqs' -- "$file" 2>/dev/null | head -n1 | cut -d: -f1)"
+    if [[ -n "$off" ]]; then
+      log "runtime extraction failed, trying unsquashfs at offset $off"
+      if unsquashfs -q -o "$off" -d "$work/squashfs-root" -- "$file" >/dev/null 2>&1 \
+        && [[ -e "$work/squashfs-root/AppRun" ]]; then
+        rc=0
+      else
+        rm -rf "$work/squashfs-root"
+      fi
+    fi
+  fi
+
+  if [[ $rc -ne 0 ]]; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  rm -rf "$dest/squashfs-root"
+  mv "$work/squashfs-root" "$dest/squashfs-root" || { rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+  return 0
+}
+
+# ------------------------------------------------------------------ helpers --
+
+# Bit +x is granted to the source file only while it is being extracted; it is
+# removed again when the helper exits (success, error or cancel), otherwise
+# Thunar would execute the AppImage directly next time - and fail without FUSE.
+EXEC_BIT_FILE=""
+restore_exec_bit() { [[ -n "$EXEC_BIT_FILE" ]] && chmod -x "$EXEC_BIT_FILE" 2>/dev/null; }
+trap restore_exec_bit EXIT
+
+# uri_to_path ARG -> plain path (GIO passes %U as file:// URIs; Thunar only
+# accepts default handlers that declare URI support, so the handler uses %U).
+uri_to_path() {
+  local u="$1"
+  [[ "$u" == file://* ]] || { printf '%s\n' "$u"; return 0; }
+  u="${u#file://}"
+  [[ -z "$u" || "$u" == /* ]] || u="/${u#*/}"      # drop file://host/
+  if [[ "$u" == *%* ]]; then
+    if command -v python3 >/dev/null 2>&1; then
+      u="$(python3 -c 'import sys, urllib.parse; sys.stdout.write(urllib.parse.unquote(sys.argv[1]))' "$u" 2>/dev/null || printf '%b' "${u//%/\\x}")"
+    else
+      u="$(printf '%b' "${u//%/\\x}")"
+    fi
+  fi
+  printf '%s\n' "$u"
+}
+
+# resolve_file ARG -> absolute path (URIs accepted), or empty when missing
+resolve_file() {
+  local f
+  f="$(uri_to_path "$1")"
+  if [[ -e "$f" ]]; then
+    readlink -f -- "$f" 2>/dev/null || printf '%s\n' "$f"
+  fi
+  [[ -e "$f" ]] || return 1
+}
+
+sanitize_id() {
+  local s="${1,,}"       # lowercase
+  s="${s%.*}"            # drop the last ".ext" (e.g. .AppImage)
+  # drop arch suffix (x86_64, amd64, arm64, ...) and version suffix (0.88.0, v1-2-3)
+  s="$(sed -E -e 's/[-_.](x86_64|amd64|x64|aarch64|arm64|armhf|armv7l|i[3456]86)([-_.].*)?$//' \
+               -e 's/[-_.]v?[0-9]+([._-][0-9]+)+([-_.].*)?$//' <<<"$s")"
+  s="$(LC_ALL=C tr -c 'a-z0-9._\n-' '-' <<<"$s" | tr -s '-' | sed -E 's/^[-._]+//; s/[-._]+$//')"
+  [[ -n "$s" ]] || s="appimage"
+  printf '%s\n' "$s"
+}
+
+# desktop_key FILE KEY -> value of KEY in the [Desktop Entry] group (or empty)
+desktop_key() {
+  awk -v k="$2" '
+    /^\[/ { in_entry = ($0 == "[Desktop Entry]") ; next }
+    in_entry && index($0, k"=") == 1 { sub(k"=", ""); print; exit }
+  ' "$1" 2>/dev/null
+}
+
+# bundled_desktop APPDIR -> path of the top-level .desktop shipped in the AppImage
+# (often a symlink into usr/share/applications)
+bundled_desktop() {
+  find "$1" -maxdepth 1 \( -type f -o -type l \) -name '*.desktop' 2>/dev/null | sort | head -n1
+}
+
+# find_icon APPDIR -> best icon candidate (resolved path) or nothing
+find_icon() {
+  local d="${1%/}" cand
+  if [[ -e "$d/.DirIcon" ]]; then
+    cand="$(readlink -f -- "$d/.DirIcon" 2>/dev/null || true)"
+    [[ -n "$cand" && -f "$cand" ]] && { printf '%s\n' "$cand"; return 0; }
+  fi
+  cand="$(find "$d" -maxdepth 1 \( -type f -o -type l \) \( -iname '*.png' -o -iname '*.svg' -o -iname '*.xpm' \) \
+          -printf '%s %p\n' 2>/dev/null | sort -rn | head -n1 | cut -d' ' -f2-)"
+  if [[ -n "$cand" ]]; then printf '%s\n' "$cand"; return 0; fi
+  find "$d/usr/share/icons" \( -type f -o -type l \) \( -iname '*.png' -o -iname '*.svg' \) \
+    -printf '%s %p\n' 2>/dev/null | sort -rn | head -n1 | cut -d' ' -f2-
+}
+
+# write_desktop_entry ID APPDIR SOURCE_FILE
+# Builds $USER_APPS_DIR/ID.desktop from the .desktop bundled in the AppImage
+# (when present), re-pointing Exec at the extracted AppRun and Icon at a local
+# copy. Prints the display Name.
+write_desktop_entry() {
+  local id="$1" appdir="$2" source="$3" src icon icon_dest name exec codes tmp
+  src="$(bundled_desktop "$appdir")"
+  mkdir -p "$USER_APPS_DIR"
+
+  icon="$(find_icon "$appdir")"
+  icon_dest=""
+  if [[ -n "$icon" ]]; then
+    case "${icon,,}" in
+      *.svg) icon_dest="$appdir/icon.svg" ;;
+      *.xpm) icon_dest="$appdir/icon.xpm" ;;
+      *)     icon_dest="$appdir/icon.png" ;;
+    esac
+    cp -- "$icon" "$icon_dest" 2>/dev/null || icon_dest=""
+    [[ -n "$icon_dest" ]] && chmod 644 "$icon_dest" 2>/dev/null || true
+  fi
+
+  if [[ -n "$src" ]]; then
+    name="$(desktop_key "$src" Name)"
+    [[ -n "$name" ]] || name="$id"
+    exec="$(desktop_key "$src" Exec)"
+    codes=""
+    [[ "$exec" == *%U* ]] && codes="%U"
+    [[ -z "$codes" && "$exec" == *%u* ]] && codes="%u"
+    [[ -z "$codes" && "$exec" == *%F* ]] && codes="%F"
+    [[ -z "$codes" && "$exec" == *%f* ]] && codes="%f"
+    tmp="$(mktemp)"
+    # keep only [Desktop Entry], drop keys that do not survive extraction
+    awk '/^\[/ { if (seen) exit; if ($0 == "[Desktop Entry]") seen = 1 }
+         seen && !/^(Exec|TryExec|Icon|Path|NoDisplay|Hidden|DBusActivatable|Actions)=/' \
+      "$src" >"$tmp"
+    {
+      printf 'Exec=%s/AppRun %s\n' "$appdir" "$codes"
+      [[ -n "$icon_dest" ]] && printf 'Icon=%s\n' "$icon_dest"
+      printf 'X-DevCoder-AppImage=%s\n' "$source"
+      printf 'X-DevCoder-AppDir=%s\n' "$appdir"
+    } >>"$tmp"
+    mv "$tmp" "$USER_APPS_DIR/$id.desktop"
+  else
+    name="$(desktop_key "$USER_APPS_DIR/$id.desktop" Name 2>/dev/null || true)"
+    [[ -n "$name" ]] || name="$id"
+    cat >"$USER_APPS_DIR/$id.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$name
+Comment=Installed from $(basename "$source") by devcoder appimage-helper
+Exec=$appdir/AppRun
+Icon=${icon_dest:-application-x-executable}
+Categories=Utility;
+Terminal=false
+X-DevCoder-AppImage=$source
+X-DevCoder-AppDir=$appdir
+EOF
+  fi
+  chmod 644 "$USER_APPS_DIR/$id.desktop" 2>/dev/null || true
+  update-desktop-database "$USER_APPS_DIR" >/dev/null 2>&1 || true
+  printf '%s\n' "$name"
+}
+
+# record_get APPDIR KEY -> value from the install record (or empty)
+record_get() {
+  awk -v k="$2" 'index($0, k"=") == 1 { print substr($0, length(k)+2); exit }' "$1/.devcoder-appimage" 2>/dev/null
+}
+
+# installed_for SOURCE SHA -> APPDIR if the same file was installed unchanged
+installed_for() {
+  local d
+  for d in "$APPS_DIR"/*/; do
+    d="${d%/}"
+    [[ -f "$d/.devcoder-appimage" && -x "$d/AppRun" ]] || continue
+    if [[ "$(record_get "$d" source)" == "$1" && "$(record_get "$d" sha256)" == "$2" ]]; then
+      printf '%s\n' "$d"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# launch_app APPDIR -> starts AppRun detached from the handler
+launch_app() {
+  local appdir="$1"
+  if [[ ! -x "$appdir/AppRun" ]]; then
+    gui_error "AppRun is missing or not executable in $appdir"
+    return 1
+  fi
+  log "launching $appdir/AppRun"
+  if command -v setsid >/dev/null 2>&1; then
+    (cd "$HOME" && exec setsid "$appdir/AppRun" </dev/null >/dev/null 2>&1) &
+  else
+    (cd "$HOME" && exec "$appdir/AppRun" </dev/null >/dev/null 2>&1) &
+  fi
+  return 0
+}
+
+# Electron/Chromium: a chrome-sandbox that is not setuid-root makes the
+# renderer refuse to start ("not configured correctly"). Removing it makes
+# Chromium fall back to the user-namespace sandbox (works here: devcoder runs
+# with seccomp unconfined), exactly like OpenBot's --no-sandbox-free setup.
+fix_chrome_sandbox() {
+  local d="$1" perm
+  [[ -e "$d/chrome-sandbox" ]] || return 0
+  perm="$(stat -c '%u %a' "$d/chrome-sandbox" 2>/dev/null || true)"
+  if [[ "$perm" != "0 4755" ]]; then
+    rm -f "$d/chrome-sandbox"
+    log "removed non-setuid chrome-sandbox (namespace sandbox will be used)"
+  fi
+}
+
+# ----------------------------------------------------------------- commands --
+
+cmd_install() {
+  local file id appdir sha name src_dir was_installed rc
+  [[ ${#FILES[@]} -gt 0 ]] || die "install: no AppImage file given"
+  for file in "${FILES[@]}"; do
+    file="$(resolve_file "$file")" || die "'$file' does not exist."
+    [[ -f "$file" ]] || die "'$file' is not a regular file."
+    log "install: $file"
+    sha="$(sha256sum -- "$file" | awk '{print $1}')"
+
+    # fast path: this very file is already installed unchanged -> just launch
+    if [[ -z "$FORCE_ID" ]]; then
+      appdir="$(installed_for "$file" "$sha")" && {
+        name="$(desktop_key "$USER_APPS_DIR/$(basename "$appdir").desktop" Name)"
+        log "unchanged, already installed as $appdir"
+        [[ $NO_LAUNCH -eq 1 ]] || launch_app "$appdir" || true
+        gui_info "'${name:-$(basename "$appdir")}' is already installed - launching it."
+        continue
+      }
+    fi
+
+    mkdir -p "$APPS_DIR"
+    # staging dir on the install filesystem: the final move is a rename
+    src_dir="$(mktemp -d "$APPS_DIR/.incoming.XXXXXX")" || die "cannot create staging dir"
+    say "Extracting $(basename "$file") ..."
+    run_with_progress "AppImage" "Extracting $(basename "$file") …" extract_appimage "$file" "$src_dir"
+    rc=$?
+    if [[ $rc -ne 0 ]]; then
+      rm -rf "$src_dir"
+      [[ $rc -eq 2 ]] && die "Cancelled."
+      die "'$(basename "$file")' could not be extracted. Is it really an AppImage? (see $LOG_FILE)"
+    fi
+    [[ -x "$src_dir/squashfs-root/AppRun" ]] || { rm -rf "$src_dir"; die "No AppRun found in '$file' - not a usable AppImage."; }
+
+    id="$FORCE_ID"
+    [[ -n "$id" ]] || { id="$(basename "$(bundled_desktop "$src_dir/squashfs-root")" .desktop)"; }
+    [[ -n "$id" && "$id" != ".desktop" ]] || id="$(basename "$file")"
+    id="$(sanitize_id "$id")"
+    appdir="$APPS_DIR/$id"
+    was_installed=0
+    [[ -d "$appdir" ]] && was_installed=1
+
+    fix_chrome_sandbox "$src_dir/squashfs-root"
+    rm -rf "$appdir.new"
+    mv "$src_dir/squashfs-root" "$appdir.new" || { rm -rf "$src_dir"; die "cannot move extraction into $APPS_DIR"; }
+    rm -rf "$src_dir"
+    {
+      printf 'source=%s\n' "$file"
+      printf 'sha256=%s\n' "$sha"
+      printf 'installed=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    } >"$appdir.new/.devcoder-appimage"
+    rm -rf "$appdir"
+    mv "$appdir.new" "$appdir" || die "cannot install into $appdir"
+    name="$(write_desktop_entry "$id" "$appdir" "$file")"
+    {
+      printf 'name=%s\n' "$name"
+      printf 'version=%s\n' "${VERSION_TAG:-$(desktop_key "$(bundled_desktop "$appdir")" X-AppImage-Version 2>/dev/null || true)}"
+    } >>"$appdir/.devcoder-appimage"
+
+    # Without +x Thunar keeps routing the file through this helper (fast path
+    # above) instead of trying - and failing - to run the FUSE runtime itself.
+    chmod -x "$file" 2>/dev/null || true
+    log "installed '$name' as $appdir ($([ $was_installed -eq 1 ] && echo updated || echo new))"
+
+    [[ $NO_LAUNCH -eq 1 ]] || launch_app "$appdir" || true
+    if [[ $was_installed -eq 1 ]]; then
+      gui_info "'$name' updated in the application menu (rofi: Search). Launching it."
+    else
+      gui_info "'$name' installed to the application menu (rofi: Search). The .AppImage file is no longer needed. Launching it."
+    fi
+  done
+}
+
+cmd_run() {
+  local file sha cached
+  [[ ${#FILES[@]} -gt 0 ]] || die "run: no AppImage file given"
+  for file in "${FILES[@]}"; do
+    file="$(resolve_file "$file")" || die "'$file' does not exist."
+    [[ -f "$file" ]] || die "'$file' is not a regular file."
+    sha="$(sha256sum -- "$file" | awk '{print $1}')"
+    cached="$CACHE_DIR/run/${sha:0:16}"
+    log "run: $file -> $cached"
+    if [[ ! -x "$cached/AppRun" ]]; then
+      say "Extracting $(basename "$file") ..."
+      run_with_progress "AppImage" "Extracting $(basename "$file") …" extract_appimage "$file" "$cached.tmp"
+      rc=$?
+      if [[ $rc -ne 0 ]]; then
+        rm -rf "$cached.tmp"
+        [[ $rc -eq 2 ]] && die "Cancelled."
+        die "'$(basename "$file")' could not be extracted. Is it really an AppImage?"
+      fi
+      fix_chrome_sandbox "$cached.tmp/squashfs-root"
+      rm -rf "$cached"
+      mv "$cached.tmp/squashfs-root" "$cached" || die "cannot move extraction into $cached"
+      rm -rf "$cached.tmp"
+    fi
+    [[ $NO_LAUNCH -eq 1 ]] || launch_app "$cached" || true
+  done
+}
+
+cmd_list() {
+  local d found=0
+  for d in "$APPS_DIR"/*/; do
+    d="${d%/}"
+    [[ -f "$d/.devcoder-appimage" ]] || continue
+    found=1
+    printf '%-24s %-12s %-28s %s\n' "$(basename "$d")" "$(record_get "$d" version)" "$(record_get "$d" name)" "$(record_get "$d" source)"
+  done
+  [[ $found -eq 1 ]] || say "no AppImages installed in $APPS_DIR"
+}
+
+cmd_uninstall() {
+  local id d
+  [[ ${#FILES[@]} -gt 0 ]] || die "uninstall: give an id (see 'appimage-helper list')"
+  for id in "${FILES[@]}"; do
+    d="$APPS_DIR/$id"
+    [[ -d "$d" ]] || { say "not installed: $id"; continue; }
+    rm -rf "$d" "$USER_APPS_DIR/$id.desktop"
+    update-desktop-database "$USER_APPS_DIR" >/dev/null 2>&1 || true
+    say "removed $id"
+    log "uninstalled $id"
+  done
+}
+
+# has_default FILE MIME -> success if MIME has a default in [Default Applications]
+has_default() {
+  awk -v m="$2" '
+    /^\[/ { sec = $0 }
+    sec == "[Default Applications]" && index($0, m"=") == 1 { found = 1 }
+    END { exit !found }
+  ' "$1" 2>/dev/null
+}
+
+# Register this helper as the default AppImage handler for the CURRENT user
+# (init-devcoder-appimage runs it as the desktop user; the system-wide default
+# ships in /etc/xdg/mimeapps.list). Mime types that already have a user-level
+# default are left alone, so an explicit user choice is kept.
+cmd_init() {
+  local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list" m rc=0
+  if ! command -v xdg-mime >/dev/null 2>&1; then
+    say "xdg-mime not found - cannot register the AppImage handler"
+    return 1
+  fi
+  mkdir -p "$APPS_DIR" "$USER_APPS_DIR" 2>/dev/null || true
+  for m in "${APPIMAGE_MIMES[@]}"; do
+    if has_default "$cfg" "$m"; then
+      say "default handler for $m already set ($cfg)"
+      continue
+    fi
+    if xdg-mime default "$DESKTOP_ID" "$m" 2>/dev/null; then
+      say "registered $DESKTOP_ID as default handler for $m"
+    else
+      say "⚠️  could not register default handler for $m"
+      rc=1
+    fi
+  done
+  return "$rc"
+}
+
+# --------------------------------------------------------------------- main --
+
+usage() {
+  sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit "${1:-1}"
+}
+
+APPS_DIR="${APPIMAGE_HELPER_APPS_DIR:-$HOME/Applications}"
+CACHE_DIR="${APPIMAGE_HELPER_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/appimage-helper}"
+USER_APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+COMMAND=""
+FILES=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --no-launch) NO_LAUNCH=1 ;;
+    --quiet) QUIET=1 ;;
+    --id) [[ -n "${2:-}" ]] || usage; FORCE_ID="$(sanitize_id "$2")"; shift ;;
+    --id=*) FORCE_ID="$(sanitize_id "${1#--id=}")" ;;
+    --version) [[ -n "${2:-}" ]] || usage; VERSION_TAG="$2"; shift ;;
+    --version=*) VERSION_TAG="${1#--version=}" ;;
+    -h|--help) usage 0 ;;
+    --) shift; while [[ $# -gt 0 ]]; do FILES+=("$1"); shift; done ;;
+    -*) die "unknown option: $1 (see --help)" ;;
+    *) if [[ -z "$COMMAND" ]]; then COMMAND="$1"; else FILES+=("$1"); fi ;;
+  esac
+  shift
+done
+LOG_FILE="$CACHE_DIR/appimage-helper.log"
+[[ -n "$COMMAND" ]] || usage 1
+
+case "$COMMAND" in
+  install)   cmd_install ;;
+  run)       cmd_run ;;
+  list)      cmd_list ;;
+  uninstall) cmd_uninstall ;;
+  init)      cmd_init ;;
+  *) usage 1 ;;
+esac

@@ -15,6 +15,7 @@ A containerized development desktop based on [lscr.io/linuxserver/baseimage-debi
 | VSCodium | desktop IDE |
 | linrdp | RDP greeter and TLS listener |
 | OpenBot | optional AI coding agent (opt-in) |
+| appimage-helper | FUSE-less AppImage install: double-click in Thunar extracts to `~/Applications/` and adds a menu entry |
 
 ## Quick Start
 
@@ -39,13 +40,38 @@ docker compose up -d --build
 
 ## OpenBot (opt-in)
 
-Set `OPENBOT_INSTALL=true` to install [OpenBot](https://github.com/nightly-labs/openbot).
+Set `OPENBOT_INSTALL=true` to install [OpenBot](https://github.com/openbot-hub/openbot).
 
-- Default install mode is `extract`: the AppImage is unpacked to `/opt/OpenBot/app` and launched from there. **No `/dev/fuse` or privileged mode is needed.**
-- Set `OPENBOT_MODE=appimage` to run the original AppImage directly. This requires `fuse3`, `/dev/fuse` and the container must be started with full container rights (i.e. `--privileged`).
-- `OPENBOT_VERSION` defaults to `v0.88.0`.
+- Installed **per desktop user** by `init-devcoder-openbot` through `appimage-helper`: the official AppImage is extracted once to `~/Applications/openbot/` (on the `/config` volume, so it survives container recreation and is **not re-downloaded** on restart) with a menu entry in `~/.local/share/applications/openbot.desktop`; `/usr/bin/openbot` is a small shim that starts `~/Applications/openbot/AppRun`. **No `/dev/fuse` or privileged mode is needed.**
+- `OPENBOT_VERSION` defaults to `latest`: at every container start the newest GitHub release is resolved (`releases/latest` redirect, no API call); a new release is downloaded and installed in place, the same release is skipped. Set an explicit tag (e.g. `v0.96.3`) to pin.
+- OpenBot's **in-app updater does not work here**: upstream only enables it when running as a FUSE-mounted AppImage (`APPIMAGE` env). Updates come from `OPENBOT_VERSION` at container start — or from double-clicking a newer `OpenBot-*.AppImage` in Thunar, which updates the same `~/Applications/openbot/` in place (same id `openbot`).
 
 > OpenBot is released under the **PolyForm Noncommercial 1.0.0** license. Enabling `OPENBOT_INSTALL=true` means you accept that third-party license.
+
+## AppImages (double-click install, no FUSE)
+
+Enabled by default for every user — nothing to configure. Devcoder runs without `/dev/fuse` and without `--privileged`, so the AppImage runtime cannot mount its squashfs. Instead, `.AppImage` files are registered (`application/vnd.appimage`) with `appimage-helper`, which takes the same extract route as OpenBot:
+
+1. **Double-click** an `.AppImage` in Thunar (downloaded files work as they are — no `chmod +x`, no "Open with" dialog).
+2. The AppImage is **extracted once** to `~/Applications/<id>/` (`/config` volume, survives container recreation) behind a progress dialog.
+3. A **menu entry with icon** is created in `~/.local/share/applications/<id>.desktop` — name, comment and categories come from the `.desktop` bundled in the AppImage. It shows up in rofi (*Search*) and in launchers.
+4. The app is **launched immediately**. Double-clicking the same file again launches the installed copy instantly (no re-extraction); a changed file (new version) is re-extracted in place.
+
+The `.AppImage` file itself is not needed after installation and can be deleted. Installed apps live in `~/Applications/`, so `rm -rf` of that directory plus the matching `.desktop` file is a complete uninstall — or use the CLI:
+
+```bash
+appimage-helper install  FILE.AppImage   # extract + menu entry + launch (what the double-click runs)
+appimage-helper run      FILE.AppImage   # run once from a cache, nothing installed
+appimage-helper list                     # installed apps
+appimage-helper uninstall <id>
+```
+
+Notes:
+
+- `Terminal=true` apps (CLI tools) keep that flag from their bundled `.desktop`; everything else runs detached with `Terminal=false`.
+- Electron/Chromium-based AppImages: a non-setuid `chrome-sandbox` is removed at install time so the renderer uses the user-namespace sandbox instead. Verified inside the devcoder container with MarkText 0.17.1 (`seccomp:unconfined` is what makes this work — no `--no-sandbox` needed).
+- A user-level `~/.config/mimeapps.list` default for `application/vnd.appimage` set *before* this feature keeps precedence; `init-devcoder-appimage` only fills in a missing default at boot.
+- Files that carry the executable bit are the one case the handler cannot intercept: Thunar executes them directly and the AppImage runtime fails without FUSE. Downloads never have that bit and the helper removes it again after every install/update, so this only happens after a manual `chmod +x` — run `chmod -x FILE.AppImage` and double-click once more.
 
 ## Environment Variables
 
@@ -58,9 +84,8 @@ Variables are documented with their defaults as read from the init/service scrip
 | `PASSWORD` | *(empty)* | Legacy fallback password used when `DESKTOP_PASSWORD` is not set. | `init-devcoder-desktop-user/run:64` |
 | `LINRDP_INSTALL` | `false` | Install and start the linrdp RDP greeter. | `init-devcoder-linrdp/run:11`, `svc-devcoder-linrdp/run:9` |
 | `LINRDP_PORT` | `3390` | Port the linrdp greeter listens on. | `init-devcoder-linrdp/run:26`, `etc/linrdp/config.yaml:4` |
-| `OPENBOT_INSTALL` | `false` | Install the OpenBot desktop app. | `init-devcoder-openbot/run:10` |
-| `OPENBOT_MODE` | `extract` | `extract` (no fuse) or `appimage` (requires fuse + privileged). | `usr/bin/openbot:26` |
-| `OPENBOT_VERSION` | `v0.88.0` | OpenBot release tag to install. | `init-devcoder-openbot/run:16` |
+| `OPENBOT_INSTALL` | `false` | Install the OpenBot desktop app (per user, into `~/Applications/openbot/`). | `init-devcoder-openbot/run:17` |
+| `OPENBOT_VERSION` | `latest` | OpenBot release to install: `latest` (re-checked at every start) or an explicit tag. | `init-devcoder-openbot/run:24` |
 | `PUID` | `911` | User ID for file ownership. | `init-chown-config/run:12`, `init-devcoder-desktop-user/run:13` |
 | `PGID` | `911` | Group ID for file ownership. | `init-chown-config/run:13`, `init-devcoder-desktop-user/run:14` |
 | `DOCKER_MODS` | *(empty)* | Space/newline separated list of [linuxserver mods](https://mods.linuxserver.io/) to install. | Base-image `init-mods` convention (not a `src/` script) |

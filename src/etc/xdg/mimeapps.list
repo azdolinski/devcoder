@@ -1,0 +1,9 @@
+# System-wide default applications (devcoder).
+#
+# AppImage files open with appimage-helper (extract + install, no FUSE) instead
+# of the AppImage runtime, which would need /dev/fuse and a privileged container.
+# A user-level mimeapps.list (~/.config/mimeapps.list) still overrides this.
+[Default Applications]
+application/vnd.appimage=appimage-installer.desktop;
+application/x-iso9660-appimage=appimage-installer.desktop;
+application/x-appimage=appimage-installer.desktop;

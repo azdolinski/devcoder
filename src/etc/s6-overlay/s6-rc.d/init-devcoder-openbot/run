@@ -1,7 +1,14 @@
 #!/usr/bin/with-contenv bash
 # shellcheck shell=bash
-# Installs OpenBot v0.88.0 (nightly-labs/openbot) as an extracted Electron app.
-# Gated on OPENBOT_INSTALL=true. Idempotent via version marker in /opt/OpenBot.
+# Installs OpenBot (openbot-hub/openbot) for the desktop user through
+# appimage-helper: the official AppImage is extracted once to
+# ~/Applications/openbot/ on the /config volume, so it survives container
+# recreation and is only re-downloaded when OPENBOT_VERSION asks for a different
+# release. OpenBot's in-app updater needs a FUSE-mounted AppImage (it checks the
+# APPIMAGE env), which devcoder deliberately does not have — OPENBOT_VERSION
+# (default: latest) is therefore the update path: a new release is picked up at
+# the next container start. Gated on OPENBOT_INSTALL=true. Idempotent via the
+# version stored in the install record (.devcoder-appimage).
 source /etc/s6-overlay/s6-rc.d/echo_module.sh
 set_module_name "init-devcoder-openbot"
 
@@ -13,9 +20,10 @@ if [ "$OPENBOT_INSTALL" != "true" ]; then
   exit 0
 fi
 
-OPENBOT_VERSION="${OPENBOT_VERSION:-v0.88.0}"
-# Asset names use the version WITHOUT the leading v.
-OPENBOT_ASSET_VERSION="${OPENBOT_VERSION#v}"
+# 'latest' follows the newest GitHub release; an explicit tag (v0.96.3) pins.
+OPENBOT_VERSION="${OPENBOT_VERSION:-latest}"
+OPENBOT_REPO="${OPENBOT_REPO:-openbot-hub/openbot}"
+INSTALL_ID="openbot"
 DESKTOP_USER="${DESKTOP_USER:-user}"
 
 if ! id "$DESKTOP_USER" >/dev/null 2>&1; then
@@ -27,111 +35,146 @@ USER_UID=$(id -u "$DESKTOP_USER")
 USER_GID=$(id -g "$DESKTOP_USER")
 USER_HOME=$(getent passwd "$DESKTOP_USER" | cut -d: -f6)
 
-APP_DIR="/opt/OpenBot"
-VERSION_FILE="$APP_DIR/.version"
+APP_DIR="$USER_HOME/Applications/$INSTALL_ID"
+RECORD="$APP_DIR/.devcoder-appimage"
+SHIM="/usr/bin/openbot"
+SCHEME="x-scheme-handler/openbot"   # openbot:// invitation / plugin links
 
-if [ -f "$VERSION_FILE" ] && [ "$(cat "$VERSION_FILE" 2>/dev/null)" = "$OPENBOT_VERSION" ]; then
-  say "◾ OpenBot $OPENBOT_VERSION already installed, skipping extraction."
-else
-  MACHINE=$(uname -m)
-  case "$MACHINE" in
-    x86_64) asset="OpenBot-${OPENBOT_ASSET_VERSION}-x86_64.AppImage" ;;
-    aarch64|arm64) asset="OpenBot-${OPENBOT_ASSET_VERSION}-arm64.AppImage" ;;
-    *)
-      say "❌ Unsupported architecture for OpenBot: $MACHINE"
-      exit 0
-      ;;
-  esac
-
-  url="https://github.com/nightly-labs/openbot/releases/download/${OPENBOT_VERSION}/${asset}"
-  sums_url="https://github.com/nightly-labs/openbot/releases/download/${OPENBOT_VERSION}/SHA256SUMS-linux.txt"
-
-  tmpdir=$(mktemp -d)
-  say "Downloading $asset ..."
-  if ! curl -fsSLo "$tmpdir/$asset" "$url"; then
-    say "❌ Failed to download OpenBot from $url"
-    rm -rf "$tmpdir"
-    exit 1
+# Function to run commands as the desktop user (same pattern as init-devcoder-homebrew).
+run_as_user() {
+  if command -v s6-setuidgid >/dev/null 2>&1; then
+    s6-setuidgid "$DESKTOP_USER" env HOME="$USER_HOME" "$@"
+    return
   fi
-  chmod +x "$tmpdir/$asset"
+  su -s /bin/bash "$DESKTOP_USER" -c "$(printf '%q ' "env" "HOME=$USER_HOME" "$@")"
+}
 
-  say "Downloading SHA256SUMS-linux.txt ..."
-  if curl -fsSLo "$tmpdir/SHA256SUMS-linux.txt" "$sums_url"; then
-    # m4: anchored, fixed-string-safe match on the sums file (the old sed-escaped
-    # grep was a no-op and left '.' unescaped in the pattern).
-    expected=$(awk -v a="$asset" '$1 ~ /^[0-9a-f]{64}$/ && $2 == a {print $1; exit}' "$tmpdir/SHA256SUMS-linux.txt" 2>/dev/null || true)
-    if [ -n "$expected" ]; then
-      say "Verifying sha256 for $asset ..."
-      if ! (cd "$tmpdir" && echo "$expected  $asset" | sha256sum -c -); then
-        say "❌ OpenBot sha256 verification failed — aborting install."
-        rm -rf "$tmpdir"
-        exit 1
-      fi
-      say "✅ sha256 verified."
-    else
-      say "⚠️  $asset is NOT listed in SHA256SUMS-linux.txt — continuing without verification (arm64 builds currently have no published hash)."
-    fi
-  else
-    say "⚠️  Could not fetch SHA256SUMS-linux.txt — continuing without verification."
-  fi
+record_version() {
+  awk -F= '$1 == "version" { print substr($0, 9); exit }' "$RECORD" 2>/dev/null
+}
 
-  # Extract the squashfs so the launcher can run it without /dev/fuse.
-  mkdir -p "$tmpdir/extract"
-  if ! (cd "$tmpdir/extract" && "$tmpdir/$asset" --appimage-extract >/dev/null 2>&1); then
-    say "❌ Failed to extract the OpenBot AppImage."
-    rm -rf "$tmpdir"
-    exit 1
-  fi
+is_installed() {
+  [ -x "$APP_DIR/AppRun" ] && [ -f "$RECORD" ]
+}
 
-  mkdir -p "$APP_DIR"
-  rm -rf "$APP_DIR/app"
-  mv "$tmpdir/extract/squashfs-root" "$APP_DIR/app"
-  cp "$tmpdir/$asset" "$APP_DIR/OpenBot.AppImage"
-  chmod +x "$APP_DIR/OpenBot.AppImage"
-  rm -rf "$tmpdir"
-
-  # Electron setuid sandbox — required for Chromium renderer sandbox, NO --no-sandbox.
-  if [ -f "$APP_DIR/app/chrome-sandbox" ]; then
-    chmod 4755 "$APP_DIR/app/chrome-sandbox"
-    say "✅ Set chrome-sandbox permissions to 4755."
-  fi
-
-  echo "$OPENBOT_VERSION" > "$VERSION_FILE"
-  say "✅ OpenBot $OPENBOT_VERSION extracted to $APP_DIR/app."
+# /usr/bin/openbot: what the session autostart and menus call. The app itself
+# lives in the user's home, so the shim resolves it through $HOME.
+write_shim() {
+  mkdir -p "$(dirname "$SHIM")" 2>/dev/null || true
+  cat > "$SHIM" <<'EOF'
+#!/bin/sh
+# devcoder shim — OpenBot is installed per user by init-devcoder-openbot
+# (appimage-helper) into ~/Applications/openbot/AppRun on the /config volume.
+app="$HOME/Applications/openbot/AppRun"
+if [ ! -x "$app" ]; then
+  echo "openbot: $app not found — set OPENBOT_INSTALL=true and recreate the container" >&2
+  exit 1
 fi
-
-# Try to install a nice icon from the AppImage if one is bundled.
-if [ -d "$APP_DIR/app" ]; then
-  for candidate in "$APP_DIR/app/.DirIcon" "$APP_DIR/app/openbot.png" "$APP_DIR/app/OpenBot.png"; do
-    if [ -f "$candidate" ]; then
-      mkdir -p /usr/share/pixmaps
-      cp "$candidate" /usr/share/pixmaps/openbot.png
-      chmod 0644 /usr/share/pixmaps/openbot.png
-      say "✅ Installed icon from bundled $candidate."
-      break
-    fi
-  done
-fi
-
-# Ensure system .desktop is registered.
-mkdir -p /usr/share/applications
-cat > /usr/share/applications/openbot.desktop <<EOF
-[Desktop Entry]
-Name=OpenBot
-GenericName=AI Coding Agent
-Exec=/usr/bin/openbot
-Icon=/usr/share/pixmaps/openbot.png
-Type=Application
-Categories=Development;
-Terminal=false
+exec "$app" "$@"
 EOF
-chmod 0644 /usr/share/applications/openbot.desktop
+  chmod 0755 "$SHIM"
+  # System-wide leftovers of the pre-appimage-helper installer (if any).
+  rm -f /usr/share/applications/openbot.desktop /usr/share/pixmaps/openbot.png 2>/dev/null || true
+  # openbot:// links: OpenBot registers the scheme itself only when it writes
+  # its own launcher entry; with appimage-helper's entry it keeps ours and
+  # skips that step, so register the scheme here.
+  if [ -x "$APP_DIR/AppRun" ]; then
+    if run_as_user xdg-mime default openbot.desktop "$SCHEME" >/dev/null 2>&1; then
+      say "✅ $SCHEME -> openbot.desktop"
+    else
+      say "⚠️  could not register $SCHEME"
+    fi
+  fi
+}
 
-# Copy .desktop into the user's applications dir so openbox menus see it.
-USER_APPS="$USER_HOME/.local/share/applications"
-mkdir -p "$USER_APPS"
-cp /usr/share/applications/openbot.desktop "$USER_APPS/openbot.desktop"
-chown -R "$USER_UID:$USER_GID" "$USER_HOME/.local" 2>/dev/null || true
+# --- resolve the requested version -----------------------------------------
+requested="$OPENBOT_VERSION"
+if [ "$requested" = "latest" ]; then
+  # The releases/latest redirect ends in /tag/<tag>: no GitHub API call, no
+  # rate limit.
+  effective=$(curl -fsSL -o /dev/null -w '%{url_effective}' \
+    "https://github.com/${OPENBOT_REPO}/releases/latest" 2>/dev/null || true)
+  tag="${effective##*/}"
+  if [ -z "$effective" ] || [ "$tag" = "latest" ] || [ -z "$tag" ]; then
+    if is_installed; then
+      say "⚠️  Could not resolve the latest OpenBot release — keeping the installed $(record_version)."
+      write_shim
+      say "✅ OpenBot setup finished."
+      exit 0
+    fi
+    say "❌ Could not resolve the latest OpenBot release and nothing is installed."
+    exit 1
+  fi
+  requested="$tag"
+fi
+say "Requested OpenBot release: $requested (OPENBOT_VERSION=$OPENBOT_VERSION)"
 
+# --- already installed at that version? ------------------------------------
+if is_installed && [ "$(record_version)" = "$requested" ]; then
+  say "◾ OpenBot $requested already installed in $APP_DIR — skipping download."
+  write_shim
+  say "✅ OpenBot setup finished."
+  exit 0
+fi
+[ -f "$RECORD" ] && say "◾ Updating OpenBot $(record_version) -> $requested in place."
+
+# --- download + verify ------------------------------------------------------
+MACHINE=$(uname -m)
+# Asset names use the version WITHOUT the leading v.
+OPENBOT_ASSET_VERSION="${requested#v}"
+case "$MACHINE" in
+  x86_64) asset="OpenBot-${OPENBOT_ASSET_VERSION}-x86_64.AppImage" ;;
+  aarch64|arm64) asset="OpenBot-${OPENBOT_ASSET_VERSION}-arm64.AppImage" ;;
+  *)
+    say "❌ Unsupported architecture for OpenBot: $MACHINE"
+    exit 0
+    ;;
+esac
+
+url="https://github.com/${OPENBOT_REPO}/releases/download/${requested}/${asset}"
+sums_url="https://github.com/${OPENBOT_REPO}/releases/download/${requested}/SHA256SUMS-linux.txt"
+
+tmpdir=$(mktemp -d)
+say "Downloading $asset ..."
+if ! curl -fsSLo "$tmpdir/$asset" "$url"; then
+  say "❌ Failed to download OpenBot from $url"
+  rm -rf "$tmpdir"
+  exit 1
+fi
+
+say "Downloading SHA256SUMS-linux.txt ..."
+if curl -fsSLo "$tmpdir/SHA256SUMS-linux.txt" "$sums_url"; then
+  # m4: anchored, fixed-string-safe match on the sums file (the old sed-escaped
+  # grep was a no-op and left '.' unescaped in the pattern).
+  expected=$(awk -v a="$asset" '$1 ~ /^[0-9a-f]{64}$/ && $2 == a {print $1; exit}' "$tmpdir/SHA256SUMS-linux.txt" 2>/dev/null || true)
+  if [ -n "$expected" ]; then
+    say "Verifying sha256 for $asset ..."
+    if ! (cd "$tmpdir" && echo "$expected  $asset" | sha256sum -c -); then
+      say "❌ OpenBot sha256 verification failed — aborting install."
+      rm -rf "$tmpdir"
+      exit 1
+    fi
+    say "✅ sha256 verified."
+  else
+    say "⚠️  $asset is NOT listed in SHA256SUMS-linux.txt — continuing without verification (arm64 builds currently have no published hash)."
+  fi
+else
+  say "⚠️  Could not fetch SHA256SUMS-linux.txt — continuing without verification."
+fi
+
+# --- install through appimage-helper (extract, menu entry, record) ----------
+# The helper runs as the desktop user: it owns the install directory. It needs
+# +x on the AppImage to run --appimage-extract, so hand the download over.
+chown -R "$USER_UID:$USER_GID" "$tmpdir"
+if ! run_as_user env APPIMAGE_HELPER_NO_GUI=1 /usr/bin/appimage-helper install \
+      --no-launch --id "$INSTALL_ID" --version "$requested" "$tmpdir/$asset"; then
+  say "❌ appimage-helper could not install OpenBot $requested."
+  rm -rf "$tmpdir"
+  exit 1
+fi
+rm -rf "$tmpdir"
+say "✅ OpenBot $requested installed to $APP_DIR."
+
+write_shim
 say "✅ OpenBot setup finished."
 exit 0

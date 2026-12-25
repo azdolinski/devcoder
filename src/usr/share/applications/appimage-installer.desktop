@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=AppImage Installer (devcoder)
+Comment=Extract an AppImage and add it to the application menu (no FUSE required)
+Exec=/usr/bin/appimage-helper install -- %U
+Icon=application-x-executable
+NoDisplay=true
+Terminal=false
+Categories=Utility;
+MimeType=application/vnd.appimage;application/x-iso9660-appimage;application/x-appimage;
+X-DevCoder-Feature=appimage-helper
