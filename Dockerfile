@@ -106,7 +106,6 @@ COPY ./src /
 RUN chmod +x /usr/bin/codium && \
     ln -s /usr/bin/codium /usr/bin/code-server && \
     chmod +x /defaults/rofi/run && \
-    chmod +x /usr/bin/openbot && \
     chmod +x /usr/bin/appimage-helper && \
     mkdir -p /opt/google/chrome /etc/xdg/openbox /usr/share/pixmaps && \
     ln -s /usr/bin/chromium /opt/google/chrome/chrome && \

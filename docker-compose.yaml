@@ -34,10 +34,8 @@ services:
       LINRDP_PORT: ${LINRDP_PORT:-3390}
       # Install OpenBot desktop app (third-party app; enabling = accepting PolyForm Noncommercial 1.0.0). Default false.
       OPENBOT_INSTALL: ${OPENBOT_INSTALL:-false}
-      # OpenBot install mode: 'extract' (default, no fuse) or 'appimage' (requires /dev/fuse and full container rights). Default extract.
-      OPENBOT_MODE: ${OPENBOT_MODE:-extract}
-      # OpenBot release to install. Default v0.88.0.
-      OPENBOT_VERSION: ${OPENBOT_VERSION:-v0.88.0}
+      # OpenBot release to install: 'latest' (newest GitHub release, re-checked at every container start) or an explicit tag such as v0.96.3. Default latest.
+      OPENBOT_VERSION: ${OPENBOT_VERSION:-latest}
       # Legacy username consumed by nodejs/pip3/homebrew init; defaults to the desktop user.
       CUSTOM_USER: ${CUSTOM_USER:-${DESKTOP_USER:-user}}
       # Legacy fallback password; used when DESKTOP_PASSWORD is not set.

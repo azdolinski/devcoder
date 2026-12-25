@@ -20,6 +20,9 @@
 #   --no-launch      install/run: do not start the app afterwards
 #   --quiet          no zenity dialogs (also implied when $DISPLAY is empty)
 #   --id ID          install: force the install id / directory name
+#   --version TAG    install: version to record (default: X-AppImage-Version of
+#                    the bundled .desktop); shown by `list`, read by callers
+#                    such as init-devcoder-openbot
 #
 # Environment:
 #   APPIMAGE_HELPER_APPS_DIR    install root (default: $HOME/Applications)
@@ -38,6 +41,7 @@ APPIMAGE_MIMES=(
 QUIET="${APPIMAGE_HELPER_NO_GUI:-}"
 NO_LAUNCH=0
 FORCE_ID=""
+VERSION_TAG=""
 LOG_FILE=""
 
 say() { printf '[%s] %s\n' "$PROG" "$*" >&2; }
@@ -442,7 +446,7 @@ cmd_install() {
     name="$(write_desktop_entry "$id" "$appdir" "$file")"
     {
       printf 'name=%s\n' "$name"
-      printf 'version=%s\n' "$(desktop_key "$(bundled_desktop "$appdir")" X-AppImage-Version 2>/dev/null || true)"
+      printf 'version=%s\n' "${VERSION_TAG:-$(desktop_key "$(bundled_desktop "$appdir")" X-AppImage-Version 2>/dev/null || true)}"
     } >>"$appdir/.devcoder-appimage"
 
     # Without +x Thunar keeps routing the file through this helper (fast path
@@ -492,7 +496,7 @@ cmd_list() {
     d="${d%/}"
     [[ -f "$d/.devcoder-appimage" ]] || continue
     found=1
-    printf '%-24s %-30s %s\n' "$(basename "$d")" "$(record_get "$d" name)" "$(record_get "$d" source)"
+    printf '%-24s %-12s %-28s %s\n' "$(basename "$d")" "$(record_get "$d" version)" "$(record_get "$d" name)" "$(record_get "$d" source)"
   done
   [[ $found -eq 1 ]] || say "no AppImages installed in $APPS_DIR"
 }
@@ -564,6 +568,8 @@ while [[ $# -gt 0 ]]; do
     --quiet) QUIET=1 ;;
     --id) [[ -n "${2:-}" ]] || usage; FORCE_ID="$(sanitize_id "$2")"; shift ;;
     --id=*) FORCE_ID="$(sanitize_id "${1#--id=}")" ;;
+    --version) [[ -n "${2:-}" ]] || usage; VERSION_TAG="$2"; shift ;;
+    --version=*) VERSION_TAG="${1#--version=}" ;;
     -h|--help) usage 0 ;;
     --) shift; while [[ $# -gt 0 ]]; do FILES+=("$1"); shift; done ;;
     -*) die "unknown option: $1 (see --help)" ;;
